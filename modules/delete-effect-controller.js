@@ -179,12 +179,11 @@ export function createDeleteEffectController({
     removeEffects(reversing);
   }
 
-  function undo(undoneNode, targetNode, reducedMotion) {
+  function undo(undoneNode, targetNode) {
     if (
       undoneNode.kind !== "delete"
       || !undoneNode.deleteEffect
       || undoneNode.deleteEffect.effectType !== effectType
-      || reducedMotion
     ) {
       return false;
     }

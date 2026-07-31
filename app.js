@@ -601,12 +601,6 @@ function deleteAllStrokes() {
   state.strokes = [];
   const deleteHistoryNode = recordHistory("delete");
 
-  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-    drawStrokeLayer();
-    updateUndoButton();
-    return;
-  }
-
   const particles = createDeleteParticles(deletedStrokes, deleteHistoryNode.id);
   drawStrokeLayer();
   updateUndoButton();
@@ -860,8 +854,7 @@ function undoLastStroke() {
   if (undoneNode.kind === "delete") {
     stopDeleteSounds();
   }
-  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const effectHandled = deleteEffects.undo(undoneNode, targetNode, reducedMotion);
+  const effectHandled = deleteEffects.undo(undoneNode, targetNode);
   if (!effectHandled) {
     state.strokes = cloneStrokes(targetNode.strokes);
   }
