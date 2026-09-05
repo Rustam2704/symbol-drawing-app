@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Archived Custom Learn Prototype</title>
+    <link rel="stylesheet" href="/symbols.css?v=1" />
+  </head>
+  <body>
+    <main class="symbols-shell">
+      <nav class="symbols-rail" aria-label="Navigation">
+        <div class="rail-brand">Archived</div>
+        <a class="rail-link" href="/learn">Active Learn</a>
+      </nav>
+      <section class="symbols-main">
+        <header class="page-heading">
+          <div>
+            <h1>Custom Learn Prototype</h1>
+            <p>Архивная пользовательская реализация проверки последовательных штрихов.</p>
+          </div>
+          <div class="status-pill" id="learnStatus">Выберите символ</div>
+        </header>
+        <div class="learn-layout">
+          <section class="card trainer-card">
+            <div class="trainer-meta">
+              <div class="trainer-title"><strong id="characterTitle">永</strong><span id="dictionaryLine"></span></div>
+              <div id="definitionLine"></div>
+            </div>
+            <div class="hanzi-board" id="hanziBoard">
+              <svg class="hanzi-svg" id="hanziSvg" viewBox="0 0 1024 1024" aria-label="Поле рисования иероглифа">
+                <line class="grid-line" x1="512" y1="0" x2="512" y2="1024"></line>
+                <line class="grid-line" x1="0" y1="512" x2="1024" y2="512"></line>
+                <g id="referenceLayer" transform="scale(1, -1) translate(0, -900)"></g>
+                <g id="completedLayer" transform="scale(1, -1) translate(0, -900)"></g>
+                <polyline id="activeMedian" class="active-median"></polyline>
+              </svg>
+              <canvas class="trace-canvas" id="traceCanvas"></canvas>
+            </div>
+            <div class="stroke-status" id="strokeStatus"></div>
+            <div class="trainer-controls">
+              <button class="secondary-button" id="previousButton" type="button">Previous</button>
+              <button class="secondary-button" id="resetButton" type="button">Reset</button>
+              <button class="primary-button" id="animateButton" type="button">Show order</button>
+              <button class="secondary-button" id="nextButton" type="button">Next</button>
+            </div>
+          </section>
+          <aside class="learn-sidebar">
+            <section class="card">
+              <h2>Открыть символ</h2>
+              <form class="character-search" id="characterForm">
+                <input class="character-input" id="characterInput" maxlength="2" value="永" aria-label="Chinese character" />
+                <button class="primary-button" type="submit">Open</button>
+              </form>
+              <p class="error-text" id="learnError" role="alert" hidden></p>
+            </section>
+            <section class="card">
+              <h2>Сгенерированные наборы</h2>
+              <div class="set-list" id="setList"><span>Загрузка…</span></div>
+            </section>
+          </aside>
+        </div>
+      </section>
+    </main>
+    <script type="module" src="./learn.js"></script>
+  </body>
+</html>

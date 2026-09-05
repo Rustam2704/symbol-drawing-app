@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Generate Symbols</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/symbols.css?v=1" />
+  </head>
+  <body>
+    <main class="symbols-shell">
+      <nav class="symbols-rail" aria-label="Navigation">
+        <div class="rail-brand">Signs</div>
+        <a class="rail-link" href="/">Draw</a>
+        <a class="rail-link active" href="/generate" aria-current="page">Generate Symbols</a>
+        <a class="rail-link" href="/learn">Learn</a>
+      </nav>
+
+      <section class="symbols-main">
+        <header class="page-heading">
+          <div>
+            <h1>Generate Symbols</h1>
+            <p>Распознайте китайский текст на фотографии и соберите отдельную папку с тренировочными изображениями.</p>
+          </div>
+          <div class="status-pill" id="statusPill">Готово к загрузке</div>
+        </header>
+
+        <div class="generate-grid">
+          <section class="card">
+            <h2>1. Фотография</h2>
+            <label class="photo-drop" for="photoInput">
+              <input id="photoInput" type="file" accept="image/*" />
+              <span class="photo-placeholder" id="photoPlaceholder">Нажмите, чтобы выбрать фотографию текста<br />JPG, PNG, WebP</span>
+              <img id="photoPreview" alt="Предпросмотр фотографии" hidden />
+            </label>
+            <div class="button-row" style="margin-top: 14px">
+              <button class="primary-button" id="recognizeButton" type="button">Recognize Chinese text</button>
+            </div>
+          </section>
+
+          <section class="card">
+            <h2>2. Набор</h2>
+            <label class="field">
+              <span>Название текста</span>
+              <input id="setNameInput" type="text" placeholder="text1" maxlength="80" />
+            </label>
+            <label class="field">
+              <span>Распознанный текст — можно исправить вручную</span>
+              <textarea id="recognizedText" placeholder="Распознанные иероглифы появятся здесь"></textarea>
+            </label>
+            <div class="recognized-summary" id="recognizedSummary">0 уникальных китайских символов</div>
+            <fieldset class="field font-options">
+              <legend style="grid-column: 1 / -1">Шрифты (один или несколько)</legend>
+              <label class="font-option"><input type="checkbox" name="font" value="makemeahanzi" checked /> Make Me a Hanzi</label>
+              <label class="font-option"><input type="checkbox" name="font" value="knmaiyuan" /> KNMaiyuan</label>
+              <label class="font-option"><input type="checkbox" name="font" value="yozai" /> Yozai</label>
+            </fieldset>
+            <div class="button-row">
+              <button class="primary-button" id="generateButton" type="button">Create study folder</button>
+            </div>
+            <p class="error-text" id="errorText" role="alert" hidden></p>
+          </section>
+        </div>
+
+        <section class="card result-panel" id="resultPanel" hidden>
+          <div class="result-meta">
+            <div>
+              <h2 style="margin-bottom: 4px">Папка создана</h2>
+              <div class="result-path" id="resultPath"></div>
+            </div>
+            <div class="button-row">
+              <button class="secondary-button" id="openFolderButton" type="button">Open in Explorer</button>
+              <a class="rail-link" id="openDrawLink" href="/">Open in Draw</a>
+              <a class="rail-link" id="openLearnLink" href="/learn">Open in Learn</a>
+            </div>
+          </div>
+          <div class="symbol-gallery" id="symbolGallery"></div>
+        </section>
+      </section>
+    </main>
+    <script type="module" src="/generate.js?v=2"></script>
+  </body>
+</html>

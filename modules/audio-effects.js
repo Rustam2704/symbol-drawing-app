@@ -40,7 +40,7 @@ export function createAudioEffects({
 
     try {
       const paths = [
-        ...Array.from({ length: 3 }, (_, index) => `./assets/finger-snap${index + 1}.ogg`),
+        "./assets/finger-snap3.ogg?v=2",
         ...Array.from({ length: 6 }, (_, index) => `./assets/thanos_dust_${index + 1}.mp3`),
       ];
       const encoded = await Promise.all(
@@ -54,8 +54,8 @@ export function createAudioEffects({
       );
       const decoded = await Promise.all(encoded.map((source) => audioContext.decodeAudioData(source)));
       preparedDeleteSounds = {
-        snaps: decoded.slice(0, 3),
-        dust: await Promise.all(decoded.slice(3, 9).map((buffer) => renderAcceleratedBuffer(buffer, deleteRate))),
+        snaps: decoded.slice(0, 1),
+        dust: await Promise.all(decoded.slice(1, 7).map((buffer) => renderAcceleratedBuffer(buffer, deleteRate))),
       };
     } catch {
       preparedDeleteSounds = null;

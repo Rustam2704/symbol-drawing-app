@@ -5,6 +5,8 @@ Local browser drawing pad for tracing images and PDF pages. The application runs
 ## Run
 
 ```powershell
+python -m pip install -r requirements.txt
+npm install
 python server.py
 ```
 
@@ -29,6 +31,14 @@ The command runs the JavaScript unit tests and Python server tests. Browser-leve
 - `modules/audio-effects.js`, `modules/sprite-animation.js` — effect resources and animations.
 - `server.py` — HTTP routes and file-dialog integration.
 - `server_library.py` — validated filesystem and image-data helpers.
+- `generate.html`, `generate.js` — local Chinese photo OCR with PaddleOCR.js PP-OCRv5, font selection, and study-set generation at `/generate`.
+- `vendor/paddleocr/` — locally bundled official PaddleOCR.js browser runtime, worker, ONNX models, and no-CDN model assets.
+- `learn.html`, `learn.js` — static browser adapter for the original Make Me a Hanzi `demo` interface: handwriting input, candidate matching, character metadata, decomposition, and stroke-order animation.
+- `symbol_library.py` — indexed Make Me a Hanzi lookup, font rendering, manifests, and hard-linked study-set storage.
+- `references/` — complete local clones of Make Me a Hanzi, KNMaiyuan, and Yozai Font. Make Me a Hanzi `demo` and `tool` branches are checked out as separate worktrees; the Yozai release TTF is stored under its clone in `fonts/`.
+- `symbol-libraries/` — ignored, on-demand canonical PNG cache for font glyphs.
+- `study-sets/` — ignored, generated user folders. Each selected font has its own subfolder; image files are NTFS hard links when supported.
+- `archive/tesseract-ocr-prototype/` — retained former Tesseract OCR runtime; it is not loaded by the application.
 - `tests/` — JavaScript and Python unit tests.
 - `archive/` — files retained for manual review but not used by the running app.
 

@@ -1,0 +1,268 @@
+body {
+  background-color: #68a;
+  margin: 0;
+  text-align: center;
+}
+.buttonlike {
+  cursor: pointer;
+  user-select: none;
+  -moz-user-select: none;
+  -webkit-user-select: none;
+}
+.navbar {
+  position: fixed;
+  top: 0;
+  width: 100%;
+}
+.navbar .navbar-header {
+  display: inline-block;
+  float: left;
+}
+.navbar .navbar-header.navbar-right {
+  float: right;
+}
+.navbar .navbar-header.navbar-right .navbar-brand {
+  font-size: 28px;
+  padding: 16px;
+  text-align: center;
+  width: 60px;
+  cursor: pointer;
+  user-select: none;
+  -moz-user-select: none;
+  -webkit-user-select: none;
+}
+.no-touch .navbar .navbar-header.navbar-right .navbar-brand:hover,
+.touch .navbar .navbar-header.navbar-right .navbar-brand:active {
+  background-color: #357;
+}
+.navbar .navbar-header .navbar-brand {
+  color: white !important;
+}
+.report.modal {
+  text-align: left;
+}
+.report.modal .modal-header,
+.report.modal .modal-body,
+.report.modal .modal-footer {
+  padding: 12px 16px;
+}
+.report.modal .modal-header .modal-title {
+  font-size: 20px;
+  line-height: 1;
+}
+.report.modal .modal-header .close {
+  margin-top: -4px;
+  cursor: pointer;
+  user-select: none;
+  -moz-user-select: none;
+  -webkit-user-select: none;
+}
+.report.modal .modal-body textarea {
+  resize: vertical;
+}
+.report.modal .modal-body .form-control {
+  padding: 6px 8px;
+}
+.report.modal .modal-body .form-group:last-child {
+  margin-bottom: 0;
+}
+.report.modal .modal-footer .status {
+  line-height: 33px;
+}
+.report.modal .modal-footer .status.error {
+  color: #d62c1a;
+}
+.report.modal .modal-footer .status.success {
+  color: green;
+}
+.report.modal .modal-footer .btn {
+  outline: none;
+  padding: 4px 8px;
+}
+.report.modal .modal-footer .status,
+.report.modal .modal-footer .btn {
+  float: right;
+  margin: 0 0 0 8px;
+}
+#character {
+  margin-top: 60px;
+}
+#character .pane {
+  display: inline-block;
+  vertical-align: top;
+}
+#character .pane .panel {
+  margin: 0;
+  text-align: left;
+}
+#character .pane .panel .panel-title {
+  display: block;
+}
+#character .pane .panel .panel-title .panel-title-right {
+  float: right;
+  font-size: 20px;
+  line-height: 32px;
+  margin: -8px -8px 0 0;
+  text-align: center;
+  width: 32px;
+  cursor: pointer;
+  user-select: none;
+  -moz-user-select: none;
+  -webkit-user-select: none;
+}
+.no-touch #character .pane .panel .panel-title .panel-title-right:hover,
+.touch #character .pane .panel .panel-title .panel-title-right:active {
+  background-color: #357;
+}
+#character .pane .panel .panel-body {
+  padding: 0 4px;
+}
+#character .pane .panel .panel-body .field {
+  margin: 12px 0;
+}
+#character .pane .panel .panel-body .field .control-label {
+  float: left;
+  margin: 0;
+  text-align: right;
+  width: 84px;
+}
+#character .pane .panel .panel-body .field .value {
+  margin-left: 88px;
+  margin-right: 8px;
+}
+#character .pane .panel .panel-body > div > .decomposition {
+  margin-left: 11px;
+}
+#character .pane .panel .panel-body .decomposition {
+  margin: 8px;
+  margin-left: 19px;
+}
+#character .pane .panel .panel-body .decomposition .header {
+  float: left;
+}
+#character .pane .panel .panel-body .decomposition .header .value {
+  display: inline-block;
+  text-align: center;
+  width: 16px;
+}
+#character .pane .panel .panel-body .decomposition .text {
+  display: block;
+  margin-left: 31px;
+}
+#character .pane svg {
+  background-color: white;
+  vertical-align: top;
+}
+#character .pane svg path.incomplete {
+  fill: lightgray;
+}
+#character .pane svg path.complete {
+  fill: black;
+}
+#character .pane svg path.animation {
+  fill: none;
+  stroke: black;
+  stroke-linecap: round;
+  stroke-width: 128;
+}
+#character .pane svg path.animation.complete {
+  stroke: blue;
+}
+#character .pane svg path.animation.partial {
+  stroke: blue;
+}
+#character .pane .panel:last-child,
+#character .pane svg:last-child {
+  margin-bottom: 0 !important;
+}
+#character.short .pane .panel .field .control-label {
+  width: 44px;
+}
+#character.short .pane .panel .field .value {
+  margin-left: 48px;
+}
+#character.horizontal .pane {
+  margin: 24px 11px;
+  height: 100%;
+  width: 512px;
+}
+#character.horizontal .pane .panel {
+  margin-bottom: 24px;
+}
+#character.vertical .pane {
+  padding: 20px;
+  width: 100%;
+}
+#character.vertical .pane:last-child {
+  padding-top: 0;
+}
+#character.vertical .pane .panel,
+#character.vertical .pane svg {
+  margin: 0 auto 20px;
+  max-width: 512px;
+}
+#character.vertical .pane svg {
+  max-height: 60%;
+  max-width: 60%;
+}
+#search {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  top: 60px;
+}
+#search #wrapper {
+  display: inline-block;
+  overflow: hidden;
+  padding: 32px;
+  text-align: left;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform-origin: 0 0 0;
+  -webkit-transform-origin: 0 0 0;
+}
+#search #wrapper .handwriting {
+  background-color: white;
+  height: 512px;
+  width: 512px;
+}
+#search #wrapper .controls .button {
+  background-color: white;
+  border: 2px solid #2c3e50;
+  font-size: 32px;
+  width: 50%;
+}
+#search #wrapper .output {
+  background-color: white;
+  clear: both;
+  margin-top: 96px;
+  height: 64px;
+}
+#search #wrapper .output .candidate {
+  border: 2px dotted lightgray;
+  font-size: 40px;
+  width: 64px;
+}
+#search #wrapper .controls .button,
+#search #wrapper .output .candidate {
+  box-sizing: border-box;
+  color: #2c3e50;
+  float: left;
+  height: 64px;
+  line-height: 60px;
+  margin: 0;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+  user-select: none;
+  -moz-user-select: none;
+  -webkit-user-select: none;
+}
+.no-touch #search #wrapper .controls .button:hover,
+.no-touch #search #wrapper .output .candidate:hover,
+.touch #search #wrapper .controls .button:active,
+.touch #search #wrapper .output .candidate:active {
+  background-color: #bdf;
+}

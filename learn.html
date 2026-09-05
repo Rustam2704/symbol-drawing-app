@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1" />
+    <title>Make Me a Hanzi Demo</title>
+    <link rel="stylesheet" href="/vendor/makemeahanzi-demo/bootswatch.css" />
+    <link rel="stylesheet" href="/vendor/makemeahanzi-demo/style.css" />
+    <style>
+      #navbar { z-index: 20; }
+      #navbar .app-links { float: left; margin-left: 18px; }
+      #navbar .app-links a { color: white; display: inline-block; line-height: 60px; margin-right: 16px; }
+      #study-picker { background: #fff; bottom: 12px; box-shadow: 0 2px 10px #3458; max-width: calc(100% - 24px); padding: 8px; position: fixed; right: 12px; text-align: left; z-index: 10; }
+      #study-picker select { max-width: 210px; }
+      #studyCharacters { max-width: 360px; }
+      #studyCharacters button { background: white; border: 1px solid #ccd; font-size: 24px; margin: 3px; }
+      #character[hidden], #search[hidden] { display: none; }
+      .metadata .value a { margin: 0 1px; }
+    </style>
+  </head>
+  <body>
+    <div id="navbar" class="navbar navbar-default navbar-static-top">
+      <div class="container-fluid">
+        <div class="navbar-header"><div class="navbar-brand">Make Me a Hanzi Demo</div></div>
+        <div class="app-links"><a href="/">Draw</a><a href="/generate">Generate Symbols</a><a href="/learn">Learn</a></div>
+        <div class="navbar-header navbar-right"><a class="navbar-brand search" id="searchLink" href="#">&#9998;</a></div>
+      </div>
+    </div>
+
+    <div id="search">
+      <div id="wrapper">
+        <div class="handwriting"></div>
+        <div class="controls"><a class="clear button">Clear</a><a class="undo button">Undo</a></div>
+        <div class="output" id="candidateOutput"></div>
+      </div>
+    </div>
+
+    <div id="character" class="horizontal" hidden>
+      <div class="pane">
+        <div class="panel panel-primary metadata">
+          <div class="panel-heading"><h3 class="panel-title">Metadata for <span id="metadataCharacter"></span></h3></div>
+          <div class="panel-body" id="metadataBody"></div>
+        </div>
+        <div class="panel panel-primary metadata">
+          <div class="panel-heading"><h3 class="panel-title">Decomposition for <span id="decompositionCharacter"></span></h3></div>
+          <div class="panel-body" id="decompositionBody"></div>
+        </div>
+      </div>
+      <div class="pane"><svg id="strokeOrder" viewBox="0 0 1024 1024" aria-label="Stroke order"></svg></div>
+    </div>
+
+    <aside id="study-picker">
+      <label>Generated set <select id="setSelect"><option value="">—</option></select></label>
+      <div id="studyCharacters"></div>
+    </aside>
+
+    <script src="/node_modules/jquery/dist/jquery.min.js"></script>
+    <script src="/vendor/makemeahanzi-demo/easel.js"></script>
+    <script src="/vendor/makemeahanzi-demo/sketch.js"></script>
+    <script src="/vendor/makemeahanzi-demo/medians.js"></script>
+    <script src="/vendor/makemeahanzi-demo/matcher.js"></script>
+    <script src="/vendor/makemeahanzi-demo/handwriting.js"></script>
+    <script src="/vendor/makemeahanzi-demo/animation.js"></script>
+    <script src="/vendor/makemeahanzi-demo/decomposition.js"></script>
+    <script type="module" src="/learn.js?v=2"></script>
+  </body>
+</html>

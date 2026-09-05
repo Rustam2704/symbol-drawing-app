@@ -2,3 +2,6 @@ __pycache__/
 *.py[cod]
 vendor/telegram-ios/
 .deploy/
+node_modules/
+study-sets/
+symbol-libraries/

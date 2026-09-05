@@ -19,6 +19,14 @@ from server_library import (
     resolve_selected_library_file,
     save_cropped_image,
 )
+from symbol_library import (
+    FONT_SOURCES,
+    STUDY_SETS,
+    generate_study_set,
+    get_hanzi,
+    list_study_sets,
+    resolve_study_set_folder,
+)
 
 PORT = int(os.environ.get("PORT", "5173"))
 
@@ -35,6 +43,14 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urlparse(self.path)
+        if parsed.path in {"/generate", "/generate/"}:
+            self.send_page("generate.html")
+            return
+
+        if parsed.path in {"/learn", "/learn/"}:
+            self.send_page("learn.html")
+            return
+
         if parsed.path == "/api/images":
             self.send_images()
             return
@@ -51,11 +67,33 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
             self.select_file()
             return
 
+        if parsed.path == "/api/hanzi":
+            self.send_hanzi()
+            return
+
+        if parsed.path == "/api/symbol-sets":
+            self.send_json(200, {"ok": True, "sets": list_study_sets()})
+            return
+
+        if parsed.path == "/api/symbol-fonts":
+            fonts = [{"id": key, "label": value["label"]} for key, value in FONT_SOURCES.items()]
+            self.send_json(200, {"ok": True, "fonts": fonts})
+            return
+
         super().do_GET()
 
     def do_POST(self):
-        if urlparse(self.path).path == "/api/crop-image":
+        path = urlparse(self.path).path
+        if path == "/api/crop-image":
             self.crop_image()
+            return
+
+        if path == "/api/generate-symbol-set":
+            self.generate_symbol_set()
+            return
+
+        if path == "/api/open-study-folder":
+            self.open_study_folder()
             return
 
         self.send_error(404)
@@ -66,7 +104,8 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
             query = parse_qs(urlparse(self.path).query)
             folder = resolve_folder(query.get("dir", [""])[0])
 
-            for path in sorted(folder.iterdir(), key=lambda item: item.name.casefold()):
+            iterator = folder.rglob("*") if (folder / "manifest.json").is_file() else folder.iterdir()
+            for path in sorted(iterator, key=lambda item: str(item).casefold()):
                 if not path.is_file() or path.suffix.lower() not in LIBRARY_EXTENSIONS:
                     continue
                 items.append(make_item(path))
@@ -82,6 +121,57 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
+
+    def send_page(self, name):
+        page = (ROOT / name).resolve()
+        if not page.is_file():
+            self.send_error(404)
+            return
+        body = page.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_hanzi(self):
+        try:
+            query = parse_qs(urlparse(self.path).query)
+            character = query.get("character", [""])[0]
+            self.send_json(200, {"ok": True, "hanzi": get_hanzi(character)})
+        except Exception as error:
+            self.send_json(400, {"ok": False, "error": str(error)})
+
+    def generate_symbol_set(self):
+        try:
+            payload = self.read_json()
+            folder, manifest = generate_study_set(
+                payload.get("name"), payload.get("text"), payload.get("fonts")
+            )
+            items = []
+            for child in folder.rglob("*"):
+                if child.is_file() and child.suffix.lower() in IMAGE_EXTENSIONS:
+                    items.append(make_item(child))
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "folder": str(folder.resolve()),
+                    "manifest": manifest,
+                    "items": items,
+                },
+            )
+        except Exception as error:
+            self.send_json(400, {"ok": False, "error": str(error)})
+
+    def open_study_folder(self):
+        try:
+            folder = resolve_study_set_folder(self.read_json().get("folder"))
+            os.startfile(folder)
+            self.send_json(200, {"ok": True})
+        except Exception as error:
+            self.send_json(400, {"ok": False, "error": str(error)})
 
     def send_file(self):
         try:

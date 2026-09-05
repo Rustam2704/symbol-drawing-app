@@ -4,6 +4,7 @@ import { browserFiles } from "./web/browser-files.js";
 import { createAudioEffects } from "./modules/audio-effects.js";
 import { createAsyncTaskQueue } from "./modules/async-task-queue.js";
 import { queryAppElements } from "./modules/app-elements.js";
+import { drawBrushStroke } from "./modules/brush-stroke-renderer.js";
 import { fillCanvas, renderImageContained, resizeCanvasToDisplaySize } from "./modules/canvas-utils.js";
 import { createSettingsStore, THEME_COLORS } from "./modules/app-settings.js";
 import { findAutoCropBox as findContentCropBox } from "./modules/auto-crop.js";
@@ -264,6 +265,7 @@ function getPoint(event) {
   return {
     x: (event.clientX - rect.left) * ratioX,
     y: (event.clientY - rect.top) * ratioY,
+    time: event.timeStamp,
     pressure,
     size: state.penSize * (0.7 + pressure * 0.45) * getCanvasScale(),
   };
@@ -420,6 +422,11 @@ function drawFreehandStroke(stroke) {
   }
 
   const baseSize = Math.max(1, stroke.size || state.penSize * getCanvasScale());
+  if (stroke.type === "brush") {
+    drawBrushStroke(stroke, baseSize);
+    return;
+  }
+
   const options = getFreehandOptions(stroke.type, baseSize);
   const inputPoints = stroke.points.map((point) => [point.x, point.y, point.pressure || 0.5]);
   const outline = getStroke(inputPoints, options);
@@ -427,13 +434,22 @@ function drawFreehandStroke(stroke) {
   context.save();
   context.fillStyle = stroke.color;
   context.beginPath();
-  outline.forEach(([x, y], index) => {
-    if (index === 0) {
-      context.moveTo(x, y);
-    } else {
-      context.lineTo(x, y);
-    }
-  });
+  const firstPoint = outline[0];
+  const secondPoint = outline[1] || firstPoint;
+  context.moveTo(
+    (firstPoint[0] + secondPoint[0]) / 2,
+    (firstPoint[1] + secondPoint[1]) / 2,
+  );
+  for (let index = 1; index <= outline.length; index += 1) {
+    const point = outline[index % outline.length];
+    const nextPoint = outline[(index + 1) % outline.length];
+    context.quadraticCurveTo(
+      point[0],
+      point[1],
+      (point[0] + nextPoint[0]) / 2,
+      (point[1] + nextPoint[1]) / 2,
+    );
+  }
   context.closePath();
   context.fill();
   context.restore();
@@ -449,18 +465,6 @@ function getFreehandOptions(type, size) {
       simulatePressure: false,
       start: { taper: 0, cap: true },
       end: { taper: 0, cap: true },
-    };
-  }
-
-  if (type === "brush") {
-    return {
-      size: size * 1.28,
-      thinning: 0.82,
-      smoothing: 0.68,
-      streamline: 0.62,
-      simulatePressure: true,
-      start: { taper: size * 0.8, cap: true },
-      end: { taper: size * 1.4, cap: true },
     };
   }
 
@@ -908,10 +912,17 @@ function continueDrawing(event) {
   }
 
   event.preventDefault();
-  const point = getPoint(event);
-  const prev = state.lastPoint;
-  state.activeStroke.points.push(point);
-  state.lastPoint = point;
+  const pointerEvents = typeof event.getCoalescedEvents === "function"
+    ? event.getCoalescedEvents()
+    : [event];
+  const points = (pointerEvents.length ? pointerEvents : [event]).map(getPoint);
+  let prev = state.lastPoint;
+  for (const point of points) {
+    if (prev && point.x === prev.x && point.y === prev.y && point.time === prev.time) continue;
+    state.activeStroke.points.push(point);
+    prev = point;
+  }
+  state.lastPoint = prev;
   if (state.activeStroke.type !== "pen") {
     drawStrokeLayer();
   } else {
@@ -1815,4 +1826,5 @@ updateColorPalette();
 updateToggleButtons();
 setToolMode("pressure");
 updateFileCropButton();
-loadLibrary();
+const initialLibraryFolder = new URLSearchParams(window.location.search).get("folder") || undefined;
+loadLibrary(initialLibraryFolder);
