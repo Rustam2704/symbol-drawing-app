@@ -179,15 +179,34 @@ function describe({ penTheme, penColor, recentColors, folder, picture, grounds }
 // together: the theme tells whose pens the colours are.
 const CONTENT_PARTS = [["penTheme", "penColor", "recentColors"], ["folder"], ["picture"], ["grounds"]];
 
-// The content of a record with only those parts replaced, each as a whole, that differ between two
-// described contents: `before`, null when there is none, and `now`.
-function addChanges(head, before, now, revision) {
+// The fields of the parts, each as a whole, that have one of these fields.
+function listParts(fields) {
+  return CONTENT_PARTS.filter((part) => part.some((field) => fields.includes(field))).flat();
+}
+
+// The fields that the shared record does not have from a page yet: those of the parts that differ
+// between two described contents (`before`, null when there is none, and `now`) and those that were
+// `waiting` for it already.
+function listChanged(before, now, waiting) {
   const former = JSON.parse(before);
   const latest = JSON.parse(now);
   const isChanged = (field) => JSON.stringify(former?.[field]) !== JSON.stringify(latest[field]);
-  const changed = CONTENT_PARTS.filter((part) => part.some(isChanged)).flat();
+  return listParts(CONTENT_PARTS.flat().filter((field) => waiting.includes(field) || isChanged(field)));
+}
+
+// The content of a record with only these fields replaced by those of a described content.
+function addChanges(head, fields, now, revision) {
+  const latest = JSON.parse(now);
   // A field that the page has no value for has none in the record either.
-  return describe({ ...head, ...Object.fromEntries(changed.map((field) => [field, latest[field]])) }, revision);
+  return describe({ ...head, ...Object.fromEntries(fields.map((field) => [field, latest[field]])) }, revision);
+}
+
+// The fields of a tab's record that the shared record has not taken: the record names them in
+// `waits`. One that has the right to replace the shared record and does not tell which of it waits,
+// waits with all of it.
+function readWaiting({ replaces, waits }) {
+  if (Array.isArray(waits)) return listParts(waits);
+  return replaces ? CONTENT_PARTS.flat() : [];
 }
 
 // What a stored record is known by: its revision or, when it is damaged or has none, a number made
@@ -228,9 +247,11 @@ export function createSessionStore({
   let content = null;
   let lineage = null;
   // The content up to which the changes of this page are in the shared record, null when none of
-  // it is: `content`, but for a change that the shared record has not taken. After a reload all of
-  // such a record waits: the tab's record tells that it was not taken, but not which part.
+  // it is: `content`, but for a change that the shared record has not taken. `waiting` are the
+  // fields of such a change that was made before this page was loaded: the tab's record names them,
+  // and what they were before is not known here.
   let sharedContent = null;
+  let waiting = [];
   // The name of this page in the versions that it makes, and how many it has stored.
   const page = createRandomName();
   let changes = 0;
@@ -241,6 +262,7 @@ export function createSessionStore({
     content = null;
     lineage = null;
     sharedContent = null;
+    waiting = [];
   }
 
   function storages() {
@@ -299,22 +321,29 @@ export function createSessionStore({
     return isContinued(shared, own ? readLineage(readHead(own)) : null) ? [shared, own] : [own, shared];
   }
 
-  // The number of strokes in the first of the records that can be read, 0 when none can. A record
-  // may be as large as the storage, so the number is kept with the text that it was counted in.
-  let counted = { text: null, strokes: 0 };
+  // The number of strokes that `read` would take from a record, null when it would pass the record
+  // over. A record may be as large as the storage, so what was found is kept with the text that it
+  // was found in: for the record of the tab and for the shared one.
+  let counted = [];
+  function countRead(text) {
+    const known = counted.find((entry) => entry.text === text);
+    if (known) return known.strokes;
+    let strokes = null;
+    try {
+      const saved = JSON.parse(text);
+      if (saved?.format === FORMAT) strokes = readSession(saved).strokes.length;
+    } catch {
+      // Damaged: `read` goes on to the other record.
+    }
+    counted = [{ text, strokes }, ...counted].slice(0, 2);
+    return strokes;
+  }
+
+  // The number of strokes in the first of the records that can be read, 0 when none can.
   function countStrokes(texts) {
     for (const text of texts) {
-      if (!text) continue;
-      if (text !== counted.text) {
-        try {
-          const saved = JSON.parse(text);
-          if (saved?.format !== FORMAT || !Array.isArray(saved.strokes)) continue;
-          counted = { text, strokes: saved.strokes.length };
-        } catch {
-          continue;
-        }
-      }
-      return counted.strokes;
+      const strokes = text ? countRead(text) : null;
+      if (strokes !== null) return strokes;
     }
     return 0;
   }
@@ -398,8 +427,9 @@ export function createSessionStore({
           const session = readSession(saved);
           remember(saved, session.strokes);
           content = describe(saved, held.revision);
-          // A record with the right to replace the shared one was not taken there: all of it waits.
-          sharedContent = saved.replaces ? null : content;
+          // What the shared record did not take of this record waits for it after a reload, too.
+          sharedContent = content;
+          waiting = readWaiting(saved);
           lineage = tab === null ? null : readLineage(saved);
           return session;
         } catch {
@@ -417,12 +447,14 @@ export function createSessionStore({
       return (own !== undefined && own !== tabRecord) || isContinued(shared, lineage);
     },
 
-    // What a failed `write` has left: how many strokes a reload of this page and the next opening
-    // of the program would bring back now. It need not be the beginning of what is on the pad:
-    // the drawing may have been deleted and brought back since the last record that found room.
-    countStored() {
+    // What a failed `write` has left: how many strokes a reload of this page (`after` is "reload")
+    // or the next opening of the program ("nextOpening") would bring back now. It need not be the
+    // beginning of what is on the pad: the drawing may have been deleted and brought back since the
+    // last record that found room. Only the asked one is read: the other record may be one that
+    // every stroke changes.
+    countStored(after) {
       const [own, shared] = readTexts();
-      return { reload: countStrokes(inReadingOrder(own, shared)), nextOpening: countStrokes([shared]) };
+      return countStrokes(after === "reload" ? inReadingOrder(own, shared) : [shared]);
     },
 
     // Answers separately whether the drawing outlives a reload and whether it is there the next
@@ -462,15 +494,21 @@ export function createSessionStore({
       // opening shows the one that was stored last. With a new stroke the page stores all that it
       // shows: the stroke was drawn over that.
       const sharedLine = isOfAnotherTab ? drawer.line : nextLineage && { tab, ...nextLineage };
+      const changed = listChanged(sharedContent, nextContent, waiting);
       const sharedRecord = makeRecord(
-        drawer === null ? nextContent : addChanges(drawer.head, sharedContent, nextContent, revision),
+        drawer === null ? nextContent : addChanges(drawer.head, changed, nextContent, revision),
         { ...sharedLine },
       );
       const nextOpening = writeShared(shared, sharedRecord, isChanged);
-      if (nextOpening === "kept") sharedContent = nextContent;
-      // The right to replace the shared record outlives a reload, too.
-      const replaces = nextOpening === "failed" ? held.replaces : undefined;
-      const reload = writeTab(own, makeRecord(nextContent, { ...nextLineage, replaces }), nextOpening === "kept");
+      if (nextOpening === "kept") {
+        sharedContent = nextContent;
+        waiting = [];
+      }
+      // The right to replace the shared record outlives a reload, and so does the knowledge of
+      // what waits for it: without it a reloaded page would put all that it shows over what the
+      // other tabs have changed meanwhile.
+      const rights = nextOpening === "failed" ? { replaces: held.replaces, waits: changed } : {};
+      const reload = writeTab(own, makeRecord(nextContent, { ...nextLineage, ...rights }), nextOpening === "kept");
       if (reload === "kept" || nextOpening === "kept") {
         content = nextContent;
         lineage = nextLineage;

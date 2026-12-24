@@ -290,14 +290,16 @@ test("a full shared storage keeps its earlier record and the tab keeps the drawi
   assert.equal(openTab().session.strokes.length, 2);
 });
 
+const storedOf = (store) => ({ reload: store.countStored("reload"), nextOpening: store.countStored("nextOpening") });
+
 test("a store tells what a full storage has left, which need not be all but the last strokes", (t) => {
   t.mock.method(console, "warn", () => {});
   const { shared, openTab } = browser();
   const { tab: latest, store, reload } = openTab();
-  assert.deepEqual(store.countStored(), { reload: 0, nextOpening: 0 });
+  assert.deepEqual(storedOf(store), { reload: 0, nextOpening: 0 });
   const strokes = [100, 200, 300, 400].reduce(addStroke, []);
   store.write({ folder: "images", strokes: strokes.slice(0, 3) });
-  assert.deepEqual(store.countStored(), { reload: 3, nextOpening: 3 });
+  assert.deepEqual(storedOf(store), { reload: 3, nextOpening: 3 });
 
   // The fourth stroke finds no room: the first three stay.
   const accepts = [latest, shared].map((storage) => storage.setItem);
@@ -308,22 +310,67 @@ test("a store tells what a full storage has left, which need not be all but the 
   [latest, shared].forEach((storage, index) => { storage.setItem = refuseLarge(storage, accepts[index]); });
   const failed = { reload: "failed", nextOpening: "failed" };
   assert.deepEqual(store.write({ folder: "images", strokes }), failed);
-  assert.deepEqual(store.countStored(), { reload: 3, nextOpening: 3 });
+  assert.deepEqual(storedOf(store), { reload: 3, nextOpening: 3 });
 
   // Deleted: the empty drawing is stored. Brought back: it finds no room again, and nothing of it
   // is there for a reload.
   assert.deepEqual(store.write({ folder: "images", strokes: [] }), { reload: "kept", nextOpening: "kept" });
   assert.deepEqual(store.write({ folder: "images", strokes }), failed);
-  assert.deepEqual(store.countStored(), { reload: 0, nextOpening: 0 });
+  assert.deepEqual(storedOf(store), { reload: 0, nextOpening: 0 });
   assert.deepEqual(reload().session.strokes, []);
 
   // Only the shared storage is full: a reload has all of it, the next opening what was there.
   latest.setItem = accepts[0];
   assert.deepEqual(store.write({ folder: "images", strokes }), { reload: "kept", nextOpening: "failed" });
-  assert.deepEqual(store.countStored(), { reload: 4, nextOpening: 0 });
+  assert.deepEqual(storedOf(store), { reload: 4, nextOpening: 0 });
   // A record that cannot be read counts as none.
   shared.values.set("symbolPracticeSession", "{");
-  assert.equal(store.countStored().nextOpening, 0);
+  assert.equal(store.countStored("nextOpening"), 0);
+});
+
+test("what a full storage has left is counted as a reload would read it", (t) => {
+  t.mock.method(console, "warn", () => {});
+  const { openTab } = browser();
+  const { tab, store } = openTab();
+  store.write({ folder: "images", strokes: [100, 200, 300].reduce(addStroke, []) });
+  const damage = (strokes) => tab.setItem("symbolPracticeSession", JSON.stringify({ ...recordOf(tab), strokes }));
+
+  // A damaged stroke is left out by a reload, and is not counted either.
+  damage([recordOfStroke(), null, recordOfStroke()]);
+  assert.equal(store.countStored("reload"), 2);
+  assert.equal(openTab(tab).session.strokes.length, 2);
+  // A record without one usable stroke is passed over for the shared one.
+  damage([null, {}]);
+  assert.equal(store.countStored("reload"), 3);
+  assert.equal(openTab(tab).session.strokes.length, 3);
+});
+
+test("what a full storage has left is not read again while it stays the same", (t) => {
+  t.mock.method(console, "warn", () => {});
+  const { shared, openTab } = browser();
+  const { store } = openTab();
+  const strokes = [100, 200, 300].reduce(addStroke, []);
+  store.write({ folder: "images", strokes: strokes.slice(0, 2) });
+  // The tab keeps a stroke that the shared storage has no room for: two different records.
+  const accept = shared.setItem;
+  shared.setItem = refuse;
+  assert.deepEqual(store.write({ folder: "images", strokes }), { reload: "kept", nextOpening: "failed" });
+
+  const parse = t.mock.method(JSON, "parse");
+  const wholeReads = () => parse.mock.calls.filter((call) => String(call.arguments[0]).includes('"strokes":[')).length;
+  assert.deepEqual(storedOf(store), { reload: 3, nextOpening: 2 });
+  const first = wholeReads();
+  assert.deepEqual(storedOf(store), { reload: 3, nextOpening: 2 });
+  assert.equal(wholeReads(), first);
+
+  // Nor is a record that cannot be read at all.
+  shared.setItem = accept;
+  shared.setItem("symbolPracticeSession", '{"format":1,"strokes":[');
+  assert.equal(store.countStored("nextOpening"), 0);
+  const damaged = wholeReads();
+  assert.equal(damaged, first + 1);
+  assert.equal(store.countStored("nextOpening"), 0);
+  assert.equal(wholeReads(), damaged);
 });
 
 test("a drawing that waits for room does not replace what another tab drew meanwhile", (t) => {
@@ -963,6 +1010,39 @@ test("a change that the shared storage did not take still waits after a reload",
       assert.deepEqual(load(reloaded), KEPT, `${kind}, ${who}`);
       assertPlace(recordOf(shared), 77, `${kind}, ${who}`);
       assertPlace(openTab().openPage().session, 77, `${kind}, ${who}`);
+    }
+  }
+});
+
+test("a change that waits over a reload does not take with it what another tab has changed since", (t) => {
+  t.mock.method(console, "warn", () => {});
+  for (const kind of BROWSERS) {
+    for (const who of ["drawer", "guest"]) {
+      const { shared, openTab, tab } = browserWithDrawing(kind);
+      const page = who === "drawer" ? tab.openPage() : openTab().openPage();
+      const other = openTab().openPage();
+      [page, other].forEach(load);
+      const accept = shared.setItem;
+      shared.setItem = refuse;
+      assert.deepEqual(changeOn(page, { folder: "other" }), { reload: "kept", nextOpening: "failed" }, `${kind}, ${who}`);
+      // The tab's record tells a reload what waits, and a page that only loads leaves it as it is.
+      assert.deepEqual(recordOf(page.view).waits, ["folder"], `${kind}, ${who}`);
+      const reloaded = page.reload();
+      const waitingRecord = textOf(reloaded.view);
+      assert.deepEqual(load(reloaded), { reload: "kept", nextOpening: "failed" }, `${kind}, ${who}`);
+      assert.equal(textOf(reloaded.view), waitingRecord, `${kind}, ${who}`);
+
+      // There is room again, and another tab moves the picture before this one stores anything.
+      shared.setItem = accept;
+      assert.deepEqual(movePictureOn(other, 77), KEPT, `${kind}, ${who}`);
+      assert.deepEqual(load(reloaded), KEPT, `${kind}, ${who}`);
+      assert.equal(recordOf(shared).folder, "other", `${kind}, ${who}`);
+      assertPlace(recordOf(shared), 77, `${kind}, ${who}`);
+      // Taken there, it waits no more: what the other tab makes of it next stays.
+      assert.deepEqual(changeOn(other, { folder: "third" }), KEPT, `${kind}, ${who}`);
+      assert.deepEqual(movePictureOn(reloaded, 33), KEPT, `${kind}, ${who}`);
+      assert.equal(recordOf(shared).folder, "third", `${kind}, ${who}`);
+      assertPlace(recordOf(shared), 33, `${kind}, ${who}`);
     }
   }
 });

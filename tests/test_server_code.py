@@ -274,8 +274,9 @@ class SecondStartTests(unittest.TestCase):
         message, _ = self.start_against(self.holder(answer))
         self.assertTrue(message.startswith("Another copy of the drawing app (folder /x\\x1b[2J\n    Port 1 is free,"), message)
         # Answers of other kinds than the program's own are no answers of it.
+        # A folder that is not named in full would be read from the folder of this start.
         for wrong in ({"pid": "1\x1b[2J"}, {"pid": True}, {"pid": 1.5}, {"stale": "no"}, {"code": 5}, {"root": None},
-                      {"root": ["/x"]}):
+                      {"root": ["/x"]}, {"root": ""}, {"root": "."}, {"root": os.path.relpath(server.ROOT)}):
             with self.subTest(wrong=wrong):
                 message, _ = self.start_against(self.holder({**answer, "root": str(server.ROOT), **wrong}))
                 self.assertIn("is not free", message)

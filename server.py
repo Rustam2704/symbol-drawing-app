@@ -691,6 +691,10 @@ def ask_port_holder(port):
     kinds = {"code": str, "stale": bool, "pid": int, "root": str}
     if any(type(answer.get(name)) is not kind for name, kind in kinds.items()):
         return None
+    # The program names its folder in full: any other name would be read from the folder of this
+    # start, and an empty one would be this folder itself.
+    if not os.path.isabs(answer["root"]):
+        return None
     return answer
 
 

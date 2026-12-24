@@ -264,10 +264,9 @@ let awaitedPicture = null;
 // not always all but the last ones, since a deleted drawing that was brought back is stored anew.
 function getStorageWarning({ reload, nextOpening }, strokes, countStored) {
   if (reload !== "failed" && nextOpening !== "failed") return "";
-  const stored = countStored();
   const [when, kept] = reload === "failed"
-    ? ["after a reload", stored.reload]
-    : ["once this tab is closed", stored.nextOpening];
+    ? ["after a reload", countStored("reload")]
+    : ["once this tab is closed", countStored("nextOpening")];
   let rest = `an earlier state of it will be there, with ${kept} strokes where there are ${strokes} now`;
   if (kept === 0) rest = "nothing of it will be there";
   // The strokes are all there, or as many: something else is missing, or cannot be told.
@@ -308,7 +307,7 @@ function saveSession() {
       ? makePictureRecord({ item, page: state.pdfPage, place: pictureLayout.record })
       : awaitedPicture,
   });
-  const warning = getStorageWarning(outcome, strokes.length, () => sessionStore.countStored());
+  const warning = getStorageWarning(outcome, strokes.length, (after) => sessionStore.countStored(after));
   if (warning) noticeLine.hold("storage", warning);
   else noticeLine.release("storage");
 }
