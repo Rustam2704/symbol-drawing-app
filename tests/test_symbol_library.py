@@ -529,6 +529,85 @@ class SymbolCacheTests(unittest.TestCase):
                 self.font.write_bytes(placeholder)
                 self.assertIsNone(symbol_library._render_font_png("font", "二"))
 
+    def test_a_picture_that_is_there_is_taken_without_a_lock_a_write_or_a_listing(self):
+        self.render()
+        refused = AssertionError("not for a picture that is there")
+        with (
+            patch.object(symbol_library, "hold", side_effect=refused),
+            patch.object(symbol_library, "_write_whole", side_effect=refused),
+            patch.object(Path, "iterdir", side_effect=refused),
+            patch("os.scandir", side_effect=refused),
+            patch("os.listdir", side_effect=refused),
+        ):
+            self.assertEqual(self.render(), self.picture)
+        self.draw.assert_called_once()
+
+    def test_a_missing_picture_removes_leftovers_of_pictures_and_of_the_record(self):
+        self.render()
+        self.picture.unlink()
+        self.leftover.write_bytes(b"half a picture")
+        (self.folder / f".drawn-from.{'0' * 32}.tmp").write_bytes(b"half a record")
+        self.render()
+        self.assertEqual(
+            sorted(path.name for path in self.folder.iterdir()), [".drawn-from", self.picture.name]
+        )
+
+    def test_another_way_of_drawing_empties_the_cache_with_and_without_a_record(self):
+        other = self.folder / "U+04E8C.c.png"
+        for recorded in (True, False):
+            with self.subTest(recorded=recorded):
+                self.render()
+                other.write_bytes(self.png)
+                if not recorded:
+                    (self.folder / ".drawn-from").unlink()
+                self.draw.reset_mock()
+                with patch.object(symbol_library, "_DRAWING", symbol_library._DRAWING + 1 + recorded):
+                    self.render()
+                self.draw.assert_called_once()
+                self.assertEqual(self.names(), [self.picture.name])
+                (self.folder / ".drawn-from").unlink()
+
+    @unittest.skipIf(os.name == "nt", "such rights are different on Windows")
+    def test_a_record_that_cannot_be_read_is_that_of_another_source(self):
+        if os.geteuid() == 0:
+            self.skipTest("nothing is unreadable for root")
+        self.render()
+        (self.folder / ".drawn-from").chmod(0)
+        self.draw.reset_mock()
+        self.render()
+        self.draw.assert_called_once()
+        self.assertTrue((self.folder / ".drawn-from").read_bytes())
+
+    @unittest.skipIf(os.name == "nt", "such rights are different on Windows")
+    def test_a_cache_that_cannot_be_written_gives_the_pictures_it_has(self):
+        if os.geteuid() == 0:
+            self.skipTest("everything is writable for root")
+        record = self.folder / ".drawn-from"
+        sets = self.folder.parent.with_name("study-sets")
+        for recorded in (False, True):
+            with self.subTest(recorded=recorded):
+                self.render()
+                if not recorded:
+                    record.unlink()
+                self.folder.chmod(0o500)
+                self.addCleanup(self.folder.chmod, 0o700)
+                with (
+                    patch.object(symbol_library, "STUDY_SETS", sets),
+                    patch.object(symbol_library, "_read_only_caches", set()),
+                    patch("sys.stderr") as log,
+                ):
+                    folder, manifest = symbol_library.generate_study_set("Lesson", "你", ["font"])
+                    self.render()
+                    self.assertEqual(len(manifest["files"]["font"]), 1)
+                    said = "".join(call.args[0] for call in log.write.call_args_list)
+                    self.assertEqual(said.count("cannot be written"), 0 if recorded else 1)
+                    with self.assertRaises(PermissionError):
+                        symbol_library.generate_study_set("Lesson", "好", ["font"])
+                    with patch.object(symbol_library, "_DRAWING", symbol_library._DRAWING + 1):
+                        with self.assertRaises(PermissionError):
+                            self.render()
+                self.folder.chmod(0o700)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -54,6 +54,10 @@ _CACHE_LOCK = ".render-lock"
 _CACHE_SOURCE = ".drawn-from"
 # To be raised whenever _draw_symbol draws differently: the cached pictures are then drawn anew.
 _DRAWING = 1
+# A cache without a record was made before the records, so its pictures were drawn in this way.
+_DRAWING_BEFORE_RECORDS = 1
+# The fonts of which it has been said that their cache cannot be written.
+_read_only_caches = set()
 _picture_name = re.compile(r"U\+[0-9A-F]{5,6}(\.c)?\.png")
 _unfinished_cache_file_name = re.compile(
     rf"(\.{_picture_name.pattern}|{re.escape(_CACHE_SOURCE)})\.[0-9a-f]{{32}}\.tmp"
@@ -64,6 +68,8 @@ _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # list it) or has no flush of its own (some network and foreign file systems).
 _NO_FOLDER_OPEN = {errno.EACCES, errno.EPERM, errno.EISDIR}
 _NO_FOLDER_FLUSH = {errno.EINVAL, errno.EBADF, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
+# What systems answer where nothing may be written.
+_NOT_WRITABLE = {errno.EACCES, errno.EPERM, errno.EROFS}
 
 
 # The one definition of a Chinese character. generate.js counts by a copy of these ranges.
@@ -323,23 +329,53 @@ def _write_whole(output, write):
         temporary.unlink(missing_ok=True)
 
 
-def _match_cache_to_source(cache_dir, identity):
-    """Empty the cache of a font if its pictures were drawn from something else; under its lock."""
-    record = cache_dir / _CACHE_SOURCE
+def _source_identity(font_path, drawing):
+    """What the pictures of a font are drawn from, as the record of its cache holds it."""
+    status = font_path.stat()
+    return f"{status.st_size} {status.st_mtime_ns} {drawing}".encode("ascii")
+
+
+def _read_record(cache_dir):
+    """Return the record of a cache, None if there is none; one that cannot be read matches nothing."""
     try:
-        recorded = record.read_bytes()
+        return (cache_dir / _CACHE_SOURCE).read_bytes()
     except FileNotFoundError:
-        # A cache made before this record: as far as anyone can know, from the present font.
-        recorded = None
-    if recorded == identity.encode("ascii"):
+        return None
+    except OSError:
+        return b""
+
+
+def _match_cache_to_source(cache_dir, font_path, identity):
+    """Empty the cache of a font if its pictures were drawn from something else; under its lock."""
+    recorded = _read_record(cache_dir)
+    if recorded == identity:
         return
-    if recorded is not None:
+    # Without a record: as far as anyone can know, drawn from the font that is there now.
+    drawn_from = recorded
+    if drawn_from is None:
+        drawn_from = _source_identity(font_path, _DRAWING_BEFORE_RECORDS)
+    if drawn_from != identity:
         for path in cache_dir.iterdir():
             if _picture_name.fullmatch(path.name):
                 path.unlink(missing_ok=True)
         # Before the new record: a power cut must not bring old pictures back under it.
         flush_folder(cache_dir)
-    _write_whole(record, lambda target: target.write(identity.encode("ascii")))
+    _write_whole(cache_dir / _CACHE_SOURCE, lambda target: target.write(identity))
+
+
+def _use_read_only_cache(font_key, font_path, output, error):
+    """Return the picture of a cache that cannot be written, if it is the right one; else raise."""
+    recorded = _read_record(output.parent)
+    if recorded is None:
+        recorded = _source_identity(font_path, _DRAWING_BEFORE_RECORDS)
+    if recorded != _source_identity(font_path, _DRAWING) or not _is_complete_png(output):
+        raise error
+    if font_key not in _read_only_caches:
+        _read_only_caches.add(font_key)
+        label = FONT_SOURCES[font_key]["label"]
+        print(f"The cache of {label} cannot be written: its pictures are used as they are: {error}",
+              file=sys.stderr)
+    return output
 
 
 def _render_font_png(font_key, character):
@@ -351,19 +387,28 @@ def _render_font_png(font_key, character):
 
     # "c" marks pictures centred by their ink; files without it are of the former layout.
     output = SYMBOL_CACHE / font_key / f"U+{ord(character):05X}.c.png"
+    # A picture that is there for the present source is taken without a lock and without a write.
+    identity = _source_identity(font_path, _DRAWING)
+    if _read_record(output.parent) == identity and _is_complete_png(output):
+        return output
+
     output.parent.mkdir(parents=True, exist_ok=True)
-    with hold(output.with_name(_CACHE_LOCK)) as lock:
-        if lock.proves_death:
-            _discard_unfinished_files(output.parent)
-        # Looked at under the lock: an older look must not undo what a newer one has stored.
-        status = font_path.stat()
-        identity = f"{status.st_size} {status.st_mtime_ns} {_DRAWING}"
-        _match_cache_to_source(output.parent, identity)
-        if not _is_complete_png(output):
-            image = _draw_symbol((font_key, identity), font_path, character)
-            if image is None:
-                return None
-            _write_whole(output, lambda target: image.save(target, "PNG", optimize=True))
+    try:
+        with hold(output.with_name(_CACHE_LOCK)) as lock:
+            # Looked at again under the lock: an older look must not undo what a newer one stored.
+            identity = _source_identity(font_path, _DRAWING)
+            _match_cache_to_source(output.parent, font_path, identity)
+            if not _is_complete_png(output):
+                if lock.proves_death:
+                    _discard_unfinished_files(output.parent)
+                image = _draw_symbol((font_key, identity), font_path, character)
+                if image is None:
+                    return None
+                _write_whole(output, lambda target: image.save(target, "PNG", optimize=True))
+    except OSError as error:
+        if not isinstance(error, PermissionError) and error.errno not in _NOT_WRITABLE:
+            raise
+        return _use_read_only_cache(font_key, font_path, output, error)
     return output
 
 
