@@ -40,6 +40,7 @@ FONT_SOURCES = {
 }
 
 _indexes = {}
+# (font key, identity of the source) -> what that font draws for a character it lacks.
 _missing_glyphs = {}
 _windows_reserved = re.compile(r"[<>:\"/\\|?*\x00-\x1f]")
 # The name of one folder and never a path, on any system: "C:" leads to another drive, and
@@ -49,7 +50,14 @@ _building_prefix = ".building-"
 
 # In the folder of a font in the cache: held while a picture is written there.
 _CACHE_LOCK = ".render-lock"
-_unfinished_picture_name = re.compile(r"\.U\+[0-9A-F]{5,6}(\.c)?\.png\.[0-9a-f]{32}\.tmp")
+# Beside the pictures of a font: the identity of what they were drawn from.
+_CACHE_SOURCE = ".drawn-from"
+# To be raised whenever _draw_symbol draws differently: the cached pictures are then drawn anew.
+_DRAWING = 1
+_picture_name = re.compile(r"U\+[0-9A-F]{5,6}(\.c)?\.png")
+_unfinished_cache_file_name = re.compile(
+    rf"(\.{_picture_name.pattern}|{re.escape(_CACHE_SOURCE)})\.[0-9a-f]{{32}}\.tmp"
+)
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 # What systems answer where a folder cannot be opened (Windows, a folder without the right to
@@ -257,13 +265,13 @@ def _glyph_mask(font, character):
     return mask.size, bytes(mask)
 
 
-def _font_has_glyph(font_key, font, character):
+def _font_has_glyph(source_key, font, character):
     """A font draws the same placeholder for everything it lacks; compare with that."""
-    if font_key not in _missing_glyphs:
+    if source_key not in _missing_glyphs:
         # U+FFFF is not a character, so no font can have a drawing for it.
-        _missing_glyphs[font_key] = _glyph_mask(font, "\uffff")
+        _missing_glyphs[source_key] = _glyph_mask(font, "\uffff")
     size, pixels = _glyph_mask(font, character)
-    return any(pixels) and (size, pixels) != _missing_glyphs[font_key]
+    return any(pixels) and (size, pixels) != _missing_glyphs[source_key]
 
 
 def _is_complete_png(path):
@@ -290,32 +298,48 @@ def _is_complete_png(path):
     return False
 
 
-def _discard_unfinished_pictures(cache_dir):
+def _discard_unfinished_files(cache_dir):
     """Remove what killed servers have left in the cache; only under a lock that proves it."""
     try:
         for path in cache_dir.iterdir():
-            if _unfinished_picture_name.fullmatch(path.name):
+            if _unfinished_cache_file_name.fullmatch(path.name):
                 path.unlink(missing_ok=True)
     except OSError as error:
         # Leftover files are no reason not to draw a symbol; the next one tries again.
-        print(f"Cannot remove the unfinished pictures in {cache_dir}: {error}", file=sys.stderr)
+        print(f"Cannot remove the unfinished files in {cache_dir}: {error}", file=sys.stderr)
 
 
-def _store_picture(image, output):
-    """Put a picture into the cache; whatever interrupts this, no part of it gets the name."""
-    output.parent.mkdir(parents=True, exist_ok=True)
-    temporary = output.with_name(f".{output.name}.{uuid4().hex}.tmp")
-    with hold(output.with_name(_CACHE_LOCK)) as lock:
-        if lock.proves_death:
-            _discard_unfinished_pictures(output.parent)
-        try:
-            with open(temporary, "xb") as target:
-                image.save(target, "PNG", optimize=True)
-                target.flush()
-                os.fsync(target.fileno())
-            os.replace(temporary, output)
-        finally:
-            temporary.unlink(missing_ok=True)
+def _write_whole(output, write):
+    """Write a file of the cache; whatever interrupts this, no part of it gets the name."""
+    hidden = output.name if output.name.startswith(".") else f".{output.name}"
+    temporary = output.with_name(f"{hidden}.{uuid4().hex}.tmp")
+    try:
+        with open(temporary, "xb") as target:
+            write(target)
+            target.flush()
+            os.fsync(target.fileno())
+        os.replace(temporary, output)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _match_cache_to_source(cache_dir, identity):
+    """Empty the cache of a font if its pictures were drawn from something else; under its lock."""
+    record = cache_dir / _CACHE_SOURCE
+    try:
+        recorded = record.read_bytes()
+    except FileNotFoundError:
+        # A cache made before this record: as far as anyone can know, from the present font.
+        recorded = None
+    if recorded == identity.encode("ascii"):
+        return
+    if recorded is not None:
+        for path in cache_dir.iterdir():
+            if _picture_name.fullmatch(path.name):
+                path.unlink(missing_ok=True)
+        # Before the new record: a power cut must not bring old pictures back under it.
+        flush_folder(cache_dir)
+    _write_whole(record, lambda target: target.write(identity.encode("ascii")))
 
 
 def _render_font_png(font_key, character):
@@ -327,19 +351,27 @@ def _render_font_png(font_key, character):
 
     # "c" marks pictures centred by their ink; files without it are of the former layout.
     output = SYMBOL_CACHE / font_key / f"U+{ord(character):05X}.c.png"
-    if not _is_complete_png(output):
-        image = _draw_symbol(font_key, font_path, character)
-        if image is None:
-            return None
-        _store_picture(image, output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with hold(output.with_name(_CACHE_LOCK)) as lock:
+        if lock.proves_death:
+            _discard_unfinished_files(output.parent)
+        # Looked at under the lock: an older look must not undo what a newer one has stored.
+        status = font_path.stat()
+        identity = f"{status.st_size} {status.st_mtime_ns} {_DRAWING}"
+        _match_cache_to_source(output.parent, identity)
+        if not _is_complete_png(output):
+            image = _draw_symbol((font_key, identity), font_path, character)
+            if image is None:
+                return None
+            _write_whole(output, lambda target: image.save(target, "PNG", optimize=True))
     return output
 
 
-def _draw_symbol(font_key, font_path, character):
+def _draw_symbol(source_key, font_path, character):
     from PIL import Image, ImageDraw, ImageFont
 
     font = ImageFont.truetype(str(font_path), 390)
-    if not _font_has_glyph(font_key, font, character):
+    if not _font_has_glyph(source_key, font, character):
         return None
 
     size = 512

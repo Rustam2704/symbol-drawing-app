@@ -384,7 +384,7 @@ class SymbolCacheTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        font = Path(directory.name) / "font.ttf"
+        self.font = font = Path(directory.name) / "font.ttf"
         font.write_bytes(b"font")
         self.folder = Path(directory.name) / "cache" / "font"
         self.folder.mkdir(parents=True)
@@ -404,7 +404,8 @@ class SymbolCacheTests(unittest.TestCase):
         return symbol_library._render_font_png("font", "你")
 
     def names(self):
-        return sorted(path.name for path in self.folder.iterdir())
+        # Without the record of the font, which every used cache has.
+        return sorted(path.name for path in self.folder.iterdir() if path.name != ".drawn-from")
 
     def test_only_a_complete_picture_is_taken_from_the_cache(self):
         with_a_hole = self.png[:45] + bytes(4) + self.png[49:]
@@ -421,6 +422,9 @@ class SymbolCacheTests(unittest.TestCase):
                 self.assertEqual(self.names(), [self.picture.name])
 
     def test_picture_is_flushed_before_it_gets_its_name(self):
+        # The record of the font is written here, so that only the picture is watched below.
+        self.render()
+        self.picture.unlink()
         steps = Mock()
         steps.fsync.side_effect, steps.replace.side_effect = os.fsync, os.replace
         with patch("os.fsync", steps.fsync), patch("os.replace", steps.replace):
@@ -466,6 +470,64 @@ class SymbolCacheTests(unittest.TestCase):
         with open(folder / "font" / manifest["files"]["font"][0]["name"], "r+b") as picture:
             picture.write(b"edited")
         self.assertEqual(self.picture.read_bytes(), self.png)
+
+    def test_a_replaced_font_empties_its_own_cache_only(self):
+        other = self.folder.parent / "other"
+        for name, path in (("another size", b"newer font"), ("another time", None)):
+            with self.subTest(name):
+                self.render()
+                former_layout = self.folder / "U+04E00.png"
+                former_layout.write_bytes(self.png)
+                gone = self.folder / "U+04E8C.c.png"
+                gone.write_bytes(self.png)
+                other.mkdir(exist_ok=True)
+                (other / gone.name).write_bytes(self.png)
+                if path is None:
+                    status = self.font.stat()
+                    os.utime(self.font, ns=(status.st_atime_ns, status.st_mtime_ns + 1))
+                else:
+                    self.font.write_bytes(path)
+                self.draw.reset_mock()
+                self.assertEqual(self.render(), self.picture)
+                self.draw.assert_called_once()
+                self.assertEqual(self.names(), [self.picture.name])
+                self.assertEqual([path.name for path in other.iterdir()], [gone.name])
+
+    def test_a_cache_without_the_record_of_its_font_is_kept(self):
+        self.picture.write_bytes(self.png)
+        self.assertEqual(self.render(), self.picture)
+        self.draw.assert_not_called()
+        self.assertTrue((self.folder / ".drawn-from").is_file())
+
+    def test_an_unchanged_font_rewrites_nothing(self):
+        self.render()
+        files = [self.picture, self.folder / ".drawn-from"]
+        for path in files:
+            os.utime(path, (1, 1))
+        self.render()
+        self.assertEqual([path.stat().st_mtime for path in files], [1, 1])
+        self.draw.assert_called_once()
+
+    def test_a_replaced_font_gets_a_new_sample_of_a_missing_character(self):
+        class Mask(bytes):
+            size = (1, 2)
+
+        class Font:
+            def __init__(self, path, _size):
+                self.placeholder = Path(path).read_bytes()
+
+            def getmask(self, character):
+                return Mask(self.placeholder if character in "\uffff二" else b"\1\2")
+
+        def draw(source_key, font_path, character):
+            found = symbol_library._font_has_glyph(source_key, Font(font_path, 0), character)
+            return self.draw.return_value if found else None
+
+        self.draw.side_effect = draw
+        with patch.dict(symbol_library._missing_glyphs, clear=True):
+            for placeholder in (b"\3\3", b"\4\4\4"):
+                self.font.write_bytes(placeholder)
+                self.assertIsNone(symbol_library._render_font_png("font", "二"))
 
 
 if __name__ == "__main__":

@@ -137,7 +137,36 @@ def make_item(path):
     }
 
 
+# How often the names are read while entries keep disappearing from under the list.
+_LIST_READINGS = 5
+
+
 def list_library_items(folder):
+    """Return the items of the folder as it was at one moment.
+
+    An entry that is gone when it is looked at proves that the names are out of date: a crop may
+    have given the picture another name meanwhile. Then the names are read again.
+    """
+    for _ in range(_LIST_READINGS):
+        items, is_outdated = _read_library_items(folder)
+        if not is_outdated:
+            break
+    return items
+
+
+def _is_gone(path):
+    """Whether nothing has this name any more; a broken link or an unreadable entry still has it."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, UnicodeEncodeError):
+        return False
+    return False
+
+
+def _read_library_items(folder):
+    """Return the items by one reading of the names, and whether a name disappeared since."""
     study_set = read_study_set(folder)
     if study_set is None:
         entries = list(folder.iterdir())
@@ -155,16 +184,19 @@ def list_library_items(folder):
                 print(f"The pictures in {font_folder} are left out of the list: {error}", file=sys.stderr)
 
     items = []
+    is_outdated = False
     for path in sorted(entries, key=lambda entry: str(entry).casefold()):
         if path.suffix.lower() not in LIBRARY_EXTENSIONS:
             continue
         try:
             if path.is_file():
                 items.append(make_item(path))
+                continue
         except (OSError, UnicodeEncodeError):
             # One unreadable entry or a name that is not valid text must not hide the others.
-            continue
-    return items
+            pass
+        is_outdated = is_outdated or _is_gone(path)
+    return items, is_outdated
 
 
 def decode_image_data_url(data_url):
