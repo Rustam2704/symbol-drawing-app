@@ -237,8 +237,8 @@ test("two crops of one file keep both originals", async () => {
   const first = await browserFiles.saveCrop(items["symbol.png"], "first crop");
   const second = await browserFiles.saveCrop(first.item, "second crop");
 
-  assert.equal(first.archivedPath, `practice/${ARCHIVE}/symbol.png`);
-  assert.equal(second.archivedPath, `practice/${ARCHIVE}/symbol-2.png`);
+  assert.deepEqual([first.archivedFolder, first.archivedName], [ARCHIVE, "symbol.png"]);
+  assert.deepEqual([second.archivedFolder, second.archivedName], [ARCHIVE, "symbol-2.png"]);
   assert.deepEqual(await directory.texts(), { "symbol.png": "second crop" });
   assert.deepEqual(await directory.directories.get(ARCHIVE).texts(), {
     "symbol.png": "original",

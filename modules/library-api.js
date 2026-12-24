@@ -71,9 +71,5 @@ export function createLibraryApi({ createUrl, fetchImpl = fetch }) {
     async readBuffer(url) {
       return (await readFile(url)).arrayBuffer();
     },
-
-    async readText(url) {
-      return (await readFile(url)).text();
-    },
   };
 }

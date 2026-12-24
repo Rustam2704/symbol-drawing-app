@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createMediaLoader, svgLengthInPixels } from "../modules/media-loader.js";
+import { createMediaLoader, decodeXml, svgLengthInPixels } from "../modules/media-loader.js";
 
 class FakeImage {
   listeners = new Map();
@@ -101,3 +101,53 @@ test("lengths are read with their units", () => {
   for (const [text, pixels] of cases) assert.ok(Math.abs(svgLengthInPixels(text) - pixels) < 1e-9, text);
   for (const text of ["", "50%", "3em", "10 px wide", "-5", "abc", "1constructor"]) assert.ok(Number.isNaN(svgLengthInPixels(text)), text);
 });
+
+test("the text of a drawing is read in the encoding the file itself names", () => {
+  const utf16 = (text, littleEndian, mark) => {
+    const view = new DataView(new ArrayBuffer((text.length + mark) * 2));
+    if (mark) view.setUint16(0, 0xfeff, littleEndian);
+    [...text].forEach((letter, index) => view.setUint16((index + mark) * 2, letter.charCodeAt(0), littleEndian));
+    return view.buffer;
+  };
+  const drawing = '<?xml version="1.0"?><svg><title>\u9f8d \u041f\u0440\u0438\u0432\u0435\u0442</title></svg>';
+  assert.equal(decodeXml(utf16(drawing, true, 1)), drawing);
+  assert.equal(decodeXml(utf16(drawing, false, 1)), drawing);
+  assert.equal(decodeXml(utf16(drawing, true, 0)), drawing);
+  assert.equal(decodeXml(utf16(drawing, false, 0)), drawing);
+  assert.equal(decodeXml(new TextEncoder().encode(drawing).buffer), drawing);
+  assert.equal(decodeXml(new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode(drawing)]).buffer), drawing);
+
+  const declared = `<?xml version='1.0' encoding='windows-1251'?><svg><title>`;
+  const cyrillic = [0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2];
+  const bytes = new Uint8Array([...new TextEncoder().encode(declared), ...cyrillic, ...new TextEncoder().encode("</title></svg>")]);
+  assert.equal(decodeXml(bytes.buffer), `${declared}\u041f\u0440\u0438\u0432\u0435\u0442</title></svg>`);
+
+  // A name no browser knows, and a word "encoding" that is not in the declaration.
+  const unknown = '<?xml version="1.0" encoding="x-no-such"?><svg>\u9f8d</svg>';
+  assert.equal(decodeXml(new TextEncoder().encode(unknown).buffer), unknown);
+  const later = '<svg data-encoding="windows-1251">\u9f8d</svg>';
+  assert.equal(decodeXml(new TextEncoder().encode(later).buffer), later);
+});
+
+test("a drawing given as bytes is loaded like its text", async () => {
+  const root = fakeSvg({ viewBox: "0 0 100 50" });
+  let parsed = "";
+  const loader = createMediaLoader({
+    ImageClass: FakeImage,
+    DOMParserClass: class {
+      parseFromString(text) {
+        parsed = text;
+        return { documentElement: root };
+      }
+    },
+    XMLSerializerClass: class {
+      serializeToString() {
+        return "<svg/>";
+      }
+    },
+  });
+  const loading = loader.fromSvgBytes(new Uint8Array([0xff, 0xfe, 0x3c, 0x00, 0x8d, 0x9f]).buffer);
+  assert.equal((await loading).source, "data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E");
+  assert.equal(parsed, "<\u9f8d");
+});
+

@@ -85,6 +85,7 @@ test("a cancelled request stays a cancelled request", async () => {
 });
 
 test("file contents are read, and a missing file is an error", async () => {
-  assert.equal(await apiAnswering(response({ text: "<svg/>" })).readText("/a.svg"), "<svg/>");
+  const buffer = new Uint8Array([60, 115, 118, 103, 47, 62]).buffer;
+  assert.equal(await apiAnswering(response({ buffer })).readBuffer("/a.svg"), buffer);
   await assert.rejects(apiAnswering(response({ ok: false, status: 404 })).readBuffer("/a.pdf"), /File loading failed \(404\)/);
 });

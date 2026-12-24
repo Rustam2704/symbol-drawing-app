@@ -220,7 +220,8 @@ export function createBrowserFiles({
     }
     return {
       item: makeItem(await output.getFile(), { handle: output, directory, folder: item.folder }),
-      archivedPath: `${directory.name}/${ARCHIVE_FOLDER}/${archived.name}`,
+      archivedFolder: ARCHIVE_FOLDER,
+      archivedName: archived.name,
       leftover,
     };
   }

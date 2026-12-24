@@ -11,6 +11,27 @@ export function svgLengthInPixels(text) {
   return match ? Number(match[1]) * (PIXELS_PER_UNIT.get(match[2].toLowerCase()) ?? NaN) : NaN;
 }
 
+// The text of an XML file as the file itself says (XML 1.0, appendix F): a byte order mark, else the
+// shape of its first characters, else the encoding its declaration names, else UTF-8.
+export function decodeXml(buffer, TextDecoderClass = globalThis.TextDecoder) {
+  const bytes = new Uint8Array(buffer);
+  const startsWith = (...first) => first.every((byte, index) => bytes[index] === byte);
+  let encoding = "utf-8";
+  if (startsWith(0xff, 0xfe) || startsWith(0x3c, 0x00, 0x3f, 0x00)) encoding = "utf-16le";
+  else if (startsWith(0xfe, 0xff) || startsWith(0x00, 0x3c, 0x00, 0x3f)) encoding = "utf-16be";
+  else if (!startsWith(0xef, 0xbb, 0xbf)) {
+    // A declaration is written in ASCII in every encoding that it can name here.
+    const head = String.fromCharCode(...bytes.subarray(0, 200));
+    encoding = /^<\?xml[^>]*?\sencoding\s*=\s*["']([A-Za-z][\w.:-]*)["']/.exec(head)?.[1] || encoding;
+  }
+  try {
+    return new TextDecoderClass(encoding).decode(bytes);
+  } catch {
+    // A name that the browser does not know.
+    return new TextDecoderClass("utf-8").decode(bytes);
+  }
+}
+
 export function createMediaLoader({
   ImageClass = globalThis.Image,
   FileReaderClass = globalThis.FileReader,
@@ -68,5 +89,9 @@ export function createMediaLoader({
     return fromSource(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(source)}`);
   }
 
-  return { fromCanvas, fromFile, fromSource, fromSvgText };
+  function fromSvgBytes(buffer) {
+    return fromSvgText(decodeXml(buffer));
+  }
+
+  return { fromCanvas, fromFile, fromSource, fromSvgBytes, fromSvgText };
 }

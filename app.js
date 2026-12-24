@@ -257,7 +257,8 @@ function getStorageWarning({ reload, nextOpening }) {
 function makePictureRecord({ item, page, place }) {
   const { name, folder, type, source, version, mtime, size } = item;
   const { crop, fit, zoom, offsetX, offsetY } = place;
-  const scale = exponentialRangePosition(zoom, 1);
+  // As text: the versions before this one take the number 0 (the smallest scale) for "no scale".
+  const scale = String(exponentialRangePosition(zoom, 1));
   return { name, folder, type, source, version, mtime, size, page, crop, fit, scale, offsetX, offsetY };
 }
 
@@ -1202,7 +1203,7 @@ async function readItemImage(item) {
   const file = item.source === "browser" ? await browserFiles.getFile(item) : null;
   const url = createVersionedFileUrl(item);
   if (/\.svg$/i.test(item.name)) {
-    return mediaLoader.fromSvgText(file ? await file.text() : await libraryApi.readText(url));
+    return mediaLoader.fromSvgBytes(file ? await file.arrayBuffer() : await libraryApi.readBuffer(url));
   }
   return file ? mediaLoader.fromFile(file) : mediaLoader.fromSource(url);
 }
@@ -1457,8 +1458,8 @@ async function saveCropOnServer(item, dataUrl) {
     version: item.version,
     dataUrl,
   });
-  const { name, folder, url, mtime, size, version, archivedPath, leftover } = payload;
-  return { item: { ...item, name, folder, url, mtime, size, version }, archivedPath, leftover };
+  const { name, folder, url, mtime, size, version, archivedFolder, archivedName, leftover } = payload;
+  return { item: { ...item, name, folder, url, mtime, size, version }, archivedFolder, archivedName, leftover };
 }
 
 async function saveFileCrop() {
@@ -1484,9 +1485,8 @@ async function saveFileCrop() {
 
     // Also a dialog that was closed and opened again meanwhile: its file has been replaced, too.
     if (isSameFile(fileCropState.job?.item, job.item)) fileCropDialog.close();
-    const [archiveFolder, archiveName] = saved.archivedPath.split(/[\\/]/).slice(-2);
     noticeLine.say(
-      `Cropped. The original is kept in the folder ${archiveFolder} as ${archiveName}.`
+      `Cropped. The original is kept in the folder ${saved.archivedFolder} as ${saved.archivedName}.`
       + (saved.leftover ? ` ${saved.leftover} is in use and could not be removed.` : ""),
     );
     // From here on nobody can choose the replaced file: neither in the list nor from the pad.
