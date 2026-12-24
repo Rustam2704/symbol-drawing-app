@@ -12,9 +12,11 @@ export function isSupportedFile(file) {
   return ALLOWED_FILE_PATTERN.test(file.name);
 }
 
-// The folders of a set, read from its manifest. A manifest.json that this program did not write
-// (other programs use the same name) or that cannot be read names none: the folder is an ordinary one.
-// What makes a set is written down at read_study_set in symbol_library.py; this is the same rule.
+// The folders of a set, read from its manifest: only the pictures in them belong to the set. Null
+// for an ordinary folder, also when its manifest.json was not written by this program (others use
+// the same name) or cannot be read.
+// What makes a set is written down at read_study_set in symbol_library.py, and what is listed for
+// it at list_library_items in server_library.py; this is the same rule.
 async function setFontFolders(getManifest) {
   const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
   const isPlainName = (name) => /^(?![. ]*$)[^/\\:\0]+$/.test(name);
@@ -22,13 +24,13 @@ async function setFontFolders(getManifest) {
   try {
     manifest = JSON.parse(await (await getManifest()).text());
   } catch {
-    return [];
+    return null;
   }
   const isSet = isObject(manifest)
     && Array.isArray(manifest.characters)
     && isObject(manifest.files)
     && Object.entries(manifest.files).every(([name, entries]) => isPlainName(name) && Array.isArray(entries));
-  return isSet ? Object.keys(manifest.files).filter((name) => name !== ARCHIVE_FOLDER) : [];
+  return isSet ? Object.keys(manifest.files).filter((name) => name !== ARCHIVE_FOLDER) : null;
 }
 
 export function createBrowserFiles({
@@ -78,33 +80,37 @@ export function createBrowserFiles({
 
   async function readDirectory(directory, urls) {
     const items = [];
-    async function read(current, folder) {
-      const subfolders = [];
-      let manifest = null;
-      for await (const handle of current.values()) {
-        if (handle.kind === "directory") {
-          subfolders.push(handle);
-        } else if (handle.name === SET_MANIFEST) {
-          manifest = handle;
-        } else if (isSupportedFile(handle)) {
-          let file;
-          try {
-            file = await handle.getFile();
-          } catch {
-            // Removed or locked while the folder was being read: the others are still listed.
-            continue;
-          }
-          items.push(makeItem(file, { handle, directory: current, folder, urls }));
-        }
+    async function addPicture(handle, parent, folder) {
+      let file;
+      try {
+        file = await handle.getFile();
+      } catch {
+        // Removed or locked while the folder was being read: the others are still listed.
+        return;
       }
-      return { subfolders, manifest };
+      items.push(makeItem(file, { handle, directory: parent, folder, urls }));
     }
 
-    const { subfolders, manifest } = await read(directory, directory.name);
-    const fonts = manifest ? await setFontFolders(() => manifest.getFile()) : [];
+    const subfolders = [];
+    const pictures = [];
+    let manifest = null;
+    for await (const handle of directory.values()) {
+      if (handle.kind === "directory") subfolders.push(handle);
+      else if (handle.name === SET_MANIFEST) manifest = handle;
+      else if (isSupportedFile(handle)) pictures.push(handle);
+    }
+
+    const fonts = manifest ? await setFontFolders(() => manifest.getFile()) : null;
+    if (!fonts) {
+      for (const picture of pictures) await addPicture(picture, directory, directory.name);
+      return { folder: directory.name, items, writable: true };
+    }
     for (const subfolder of subfolders.filter(({ name }) => fonts.includes(name))) {
       try {
-        await read(subfolder, `${directory.name}/${subfolder.name}`);
+        for await (const handle of subfolder.values()) {
+          if (handle.kind !== "file" || !isSupportedFile(handle)) continue;
+          await addPicture(handle, subfolder, `${directory.name}/${subfolder.name}`);
+        }
       } catch {
         // The same for a whole folder of the set.
       }
@@ -119,11 +125,12 @@ export function createBrowserFiles({
     }));
     const folder = located[0].folders[0] || "Selected files";
     const manifest = located.find(({ file, folders }) => file.name === SET_MANIFEST && folders.length === 1);
-    const fonts = manifest ? await setFontFolders(() => manifest.file) : [];
+    const fonts = manifest ? await setFontFolders(() => manifest.file) : null;
+    const isListed = (folders) => (
+      fonts ? folders.length === 2 && fonts.includes(folders[1]) : folders.length <= 1
+    );
     const items = located
-      .filter(({ file, folders }) => (
-        isSupportedFile(file) && (folders.length <= 1 || (folders.length === 2 && fonts.includes(folders[1])))
-      ))
+      .filter(({ file, folders }) => isSupportedFile(file) && isListed(folders))
       .map(({ file, folders }) => makeItem(file, { folder: folders.join("/") || folder, urls }));
     return { folder, items, writable: false };
   }

@@ -48,7 +48,7 @@ import { createImageCropService } from "./modules/image-crop-service.js";
 import { createKeyboardShortcutHandler } from "./modules/keyboard-shortcuts.js";
 import { createPdfService } from "./modules/pdf-service.js";
 import { createPictureLayout } from "./modules/picture-layout.js";
-import { createRangeSlider } from "./modules/range-slider.js";
+import { createRangeSlider, watchPress } from "./modules/range-slider.js";
 import { createRequestGate } from "./modules/request-gate.js";
 import { createSessionStore } from "./modules/session-store.js";
 import { createSpriteAnimation } from "./modules/sprite-animation.js";
@@ -1692,6 +1692,17 @@ colorPickerHue.addEventListener("input", () => {
   colorPickerState.hue = Number(colorPickerHue.value);
   updateColorPickerVisuals();
 });
+// The bar shows whole degrees only, so the hue itself is kept.
+let hueBeforePress = colorPickerState.hue;
+watchPress(colorPickerHue, {
+  onStart() {
+    hueBeforePress = colorPickerState.hue;
+  },
+  onCancel() {
+    colorPickerState.hue = hueBeforePress;
+    updateColorPickerVisuals();
+  },
+});
 
 colorPickerHex.addEventListener("input", () => {
   const color = normalizeColor(colorPickerHex.value);
@@ -1886,6 +1897,11 @@ canvas.addEventListener("contextmenu", (event) => {
   // A pen held still, or a long touch, is not a request for the browser's menu.
   if (state.activePointer) event.preventDefault();
 });
+for (const surface of [canvas, cropCanvas, fileCropCanvas]) {
+  // `touch-action` only forbids the scroll. As long as the touch itself is not taken, the browser
+  // still sees a fling in a quick stroke, and a tap that follows soon gives its button no click.
+  surface.addEventListener("touchstart", (event) => event.preventDefault(), { passive: false });
+}
 for (const target of [canvas, backgroundCanvas]) {
   // The system took the picture's memory away and gave it back empty.
   target.addEventListener("contextrestored", () => {

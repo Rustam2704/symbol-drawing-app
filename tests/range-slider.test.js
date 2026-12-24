@@ -27,6 +27,9 @@ function createHarness() {
     reported,
     slider,
     shown: () => [input.value, style["--range-progress"], label.textContent, slider.value],
+    pointer(type, pointerId, { pointerType = "touch", isPrimary = true } = {}) {
+      listeners[type]({ pointerId, pointerType, isPrimary });
+    },
     drag(position) {
       input.value = position;
       listeners.input();
@@ -48,4 +51,61 @@ test("a position set by the program and one set by the user change the same part
   drag("200");
   assert.deepEqual(shown(), ["200", "20%", "2.0x", 2]);
   assert.deepEqual(reported, [2]);
+});
+
+test("a touch that the browser takes away leaves the slider where it was", () => {
+  const { drag, pointer, reported, shown } = createHarness();
+  const before = shown();
+  pointer("pointerdown", 2);
+  drag("877");
+  pointer("pointercancel", 2);
+  assert.deepEqual(shown(), before);
+  assert.deepEqual(reported, [8.77, 5]);
+
+  pointer("pointerdown", 3);
+  pointer("pointercancel", 3);
+  assert.deepEqual(reported, [8.77, 5], "nothing was moved, so there is nothing to tell");
+});
+
+test("two fingers that are taken away leave the slider where the first one found it", () => {
+  const { drag, pointer, reported, shown } = createHarness();
+  const before = shown();
+  pointer("pointerdown", 2);
+  drag("877");
+  pointer("pointerdown", 3, { isPrimary: false });
+  drag("900");
+  pointer("pointercancel", 2);
+  pointer("pointercancel", 3);
+  assert.deepEqual(shown(), before);
+  assert.deepEqual(reported, [8.77, 9, 5]);
+});
+
+test("a finished press stays, also when its pen leaves the screen later", () => {
+  const { drag, pointer, reported, slider } = createHarness();
+  pointer("pointerdown", 7, { pointerType: "pen" });
+  drag("877");
+  pointer("pointerup", 7, { pointerType: "pen" });
+  pointer("pointercancel", 7, { pointerType: "pen" });
+  assert.equal(slider.value, 8.77);
+  assert.deepEqual(reported, [8.77]);
+});
+
+test("a finger is noticed after a mouse whose release was not reported", () => {
+  const { drag, pointer, slider } = createHarness();
+  pointer("pointerdown", 1, { pointerType: "mouse" });
+  drag("600");
+  pointer("pointerdown", 2);
+  drag("877");
+  pointer("pointercancel", 2);
+  assert.equal(slider.value, 6);
+});
+
+test("a cancelled press goes back to what the program has set meanwhile", () => {
+  const { drag, pointer, reported, slider } = createHarness();
+  pointer("pointerdown", 2);
+  slider.set("650");
+  drag("877");
+  pointer("pointercancel", 2);
+  assert.equal(slider.value, 6.5);
+  assert.deepEqual(reported, [8.77, 6.5]);
 });

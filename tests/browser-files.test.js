@@ -165,6 +165,25 @@ test("a generated set shows the pictures of all its fonts and crops each in its 
   assert.deepEqual(await set.directories.get("yozai").texts(), { "001.png": "cropped" });
 });
 
+test("a picture beside the font folders does not belong to a set, in an ordinary folder it is listed", async () => {
+  // A set whose list of fonts is empty is a set, too.
+  for (const [manifest, expected] of [
+    [setManifest("yozai"), ["Lesson/yozai/001.png"]],
+    [setManifest(), []],
+    ["{}", ["Lesson/root.png"]],
+  ]) {
+    const folder = memoryDirectory("Lesson", { "root.png": "root", "manifest.json": manifest });
+    (await folder.getDirectoryHandle("yozai", { create: true })).put("001.png", "yozai");
+    const { browserFiles } = createHarness([folder]);
+    const listed = selectFiles(["Lesson/root.png", "Lesson/manifest.json", "Lesson/yozai/001.png"], manifest);
+    for (const files of [browserFiles, listed]) {
+      await files.chooseFolder();
+      const { items } = await files.scan();
+      assert.deepEqual(items.map((item) => `${item.folder}/${item.name}`), expected);
+    }
+  }
+});
+
 test("nothing is read before something has been chosen", async () => {
   const cancelled = createBrowserFiles({
     windowRef: {},
