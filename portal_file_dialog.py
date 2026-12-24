@@ -3,30 +3,78 @@
 import os
 from uuid import uuid4
 
+from native_file_dialogs import DialogAbandoned
+from server_library import IMAGE_EXTENSIONS, LIBRARY_EXTENSIONS
+
 PORTAL_NAME = "org.freedesktop.portal.Desktop"
 PORTAL_PATH = "/org/freedesktop/portal/desktop"
 RESPONSE_OK = 0
 RESPONSE_CANCELLED = 1
 
-_BY_MIME = 1
-_IMAGE_TYPES = (
-    "image/png",
-    "image/jpeg",
-    "image/webp",
-    "image/vnd.microsoft.icon",
-    "image/avif",
-    "image/gif",
-    "image/svg+xml",
-)
+_BY_PATTERN = 0
+
+
+def _patterns(extensions):
+    # The portal compares patterns with regard to case: ".png" becomes "*.[pP][nN][gG]".
+    return [
+        (
+            _BY_PATTERN,
+            "*" + "".join(f"[{c}{c.upper()}]" if c.isalpha() else c for c in extension),
+        )
+        for extension in sorted(extensions)
+    ]
+
+
+# By extension, not by type: a type covers names the pad does not open, such as ".jfif".
 _FILTERS = [
-    ("Images and PDF", [(_BY_MIME, mime) for mime in (*_IMAGE_TYPES, "application/pdf")]),
-    ("Images", [(_BY_MIME, mime) for mime in _IMAGE_TYPES]),
-    ("PDF", [(_BY_MIME, "application/pdf")]),
+    ("Images and PDF", _patterns(LIBRARY_EXTENSIONS)),
+    ("Images", _patterns(IMAGE_EXTENSIONS)),
+    ("PDF", _patterns(LIBRARY_EXTENSIONS - IMAGE_EXTENSIONS)),
 ]
 
 
-def choose_path(*, title, initial_dir, directory=False):
-    """Show the dialog and return the chosen path, or "" when the user cancels."""
+def _watch_client(GLib, client, on_gone):
+    """Return an event source that calls on_gone when the other end of the socket closes."""
+
+    class ClientWatch(GLib.Source):
+        def __init__(self):
+            super().__init__()
+            self.poll = GLib.PollFD(
+                client.fileno(), GLib.IOCondition.IN | GLib.IOCondition.HUP | GLib.IOCondition.ERR
+            )
+            self.add_poll(self.poll)
+
+        def prepare(self):
+            return False, -1
+
+        def check(self):
+            return bool(self.poll.revents)
+
+        def dispatch(self, callback, args):
+            return callback(*args)
+
+    def on_event():
+        try:
+            # The request has been read already; whatever else arrives has no meaning here.
+            if client.recv(4096):
+                return True
+        except OSError:
+            # A connection that was reset is gone just like a closed one.
+            pass
+        on_gone()
+        return False
+
+    source = ClientWatch()
+    source.set_callback(on_event)
+    return source
+
+
+def choose_path(*, title, initial_dir, directory=False, client=None):
+    """Show the dialog and return the chosen path, or "" when the user cancels.
+
+    The dialog belongs to the request that opened it: when the socket "client" is closed by
+    the page, the dialog is closed as well and DialogAbandoned is raised.
+    """
     try:
         from gi.repository import Gio, GLib
     except ImportError as error:
@@ -66,6 +114,33 @@ def choose_path(*, title, initial_dir, directory=False):
     def on_portal_gone(_bus, _name):
         loop.quit()
 
+    def on_client_gone():
+        outcome["abandoned"] = True
+        loop.quit()
+
+    def close_dialog():
+        try:
+            bus.call_sync(
+                PORTAL_NAME,
+                request_path,
+                "org.freedesktop.portal.Request",
+                "Close",
+                None,
+                None,
+                Gio.DBusCallFlags.NONE,
+                -1,
+                None,
+            )
+        except GLib.Error as error:
+            # The user may have closed the dialog in the same moment; that answer is
+            # delivered before the refusal and only waits to be taken.
+            while context.iteration(False):
+                pass
+            if "code" not in outcome:
+                raise DialogAbandoned(
+                    f"The page has gone, and its file dialog could not be closed: {error.message}"
+                ) from error
+
     subscription = bus.signal_subscribe(
         PORTAL_NAME,
         "org.freedesktop.portal.Request",
@@ -76,7 +151,11 @@ def choose_path(*, title, initial_dir, directory=False):
         on_response,
     )
     watch = None
+    client_watch = None
     try:
+        if client is not None:
+            client_watch = _watch_client(GLib, client, on_client_gone)
+            client_watch.attach(context)
         bus.call_sync(
             PORTAL_NAME,
             PORTAL_PATH,
@@ -93,9 +172,15 @@ def choose_path(*, title, initial_dir, directory=False):
             bus, PORTAL_NAME, Gio.BusNameWatcherFlags.NONE, None, on_portal_gone
         )
         loop.run()
+        if "abandoned" in outcome:
+            if "code" not in outcome:
+                close_dialog()
+            raise DialogAbandoned("The page that opened the file dialog has gone.")
     except GLib.Error as error:
         raise RuntimeError(f"The system file dialog did not open: {error.message}") from error
     finally:
+        if client_watch is not None:
+            client_watch.destroy()
         if watch is not None:
             Gio.bus_unwatch_name(watch)
         bus.signal_unsubscribe(subscription)

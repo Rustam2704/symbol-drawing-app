@@ -8,10 +8,18 @@ the server itself never depends on either of them.
 import sys
 from threading import Lock
 
+from server_library import IMAGE_EXTENSIONS, LIBRARY_EXTENSIONS
+
 # One dialog at a time: a second request must not open a second window behind the first.
 _dialog_lock = Lock()
 
-IMAGE_PATTERNS = "*.png *.jpg *.jpeg *.webp *.ico *.avif *.gif *.svg"
+
+class DialogAbandoned(Exception):
+    """The page that opened the dialog has gone; there is nobody to answer."""
+
+
+def _patterns(extensions):
+    return " ".join(f"*{extension}" for extension in sorted(extensions))
 
 
 def _create_dialog_root(dialog_x, dialog_y):
@@ -48,14 +56,19 @@ def _open(show):
         _dialog_lock.release()
 
 
-def select_image_folder(initial_dir, dialog_x, dialog_y):
+def select_image_folder(initial_dir, dialog_x, dialog_y, client=None):
+    """Return the chosen folder; "client" is the socket of the page that asks for it.
+
+    Only the portal dialog closes together with its page. A Tk dialog has no loop of ours
+    to listen in, so there the user closes the window.
+    """
     title = "Select image folder"
 
     def show():
         if _uses_portal():
             from portal_file_dialog import choose_path
 
-            return choose_path(title=title, initial_dir=initial_dir, directory=True)
+            return choose_path(title=title, initial_dir=initial_dir, directory=True, client=client)
         from tkinter import filedialog
 
         return _show_dialog(
@@ -69,14 +82,15 @@ def select_image_folder(initial_dir, dialog_x, dialog_y):
     return _open(show)
 
 
-def select_image_or_pdf(initial_dir, dialog_x, dialog_y):
+def select_image_or_pdf(initial_dir, dialog_x, dialog_y, client=None):
+    """Return the chosen file; "client" as in select_image_folder."""
     title = "Choose image or PDF"
 
     def show():
         if _uses_portal():
             from portal_file_dialog import choose_path
 
-            return choose_path(title=title, initial_dir=initial_dir)
+            return choose_path(title=title, initial_dir=initial_dir, client=client)
         from tkinter import filedialog
 
         return _show_dialog(
@@ -86,9 +100,9 @@ def select_image_or_pdf(initial_dir, dialog_x, dialog_y):
             dialog_y=dialog_y,
             title=title,
             filetypes=[
-                ("Images and PDF", f"{IMAGE_PATTERNS} *.pdf"),
-                ("Images", IMAGE_PATTERNS),
-                ("PDF", "*.pdf"),
+                ("Images and PDF", _patterns(LIBRARY_EXTENSIONS)),
+                ("Images", _patterns(IMAGE_EXTENSIONS)),
+                ("PDF", _patterns(LIBRARY_EXTENSIONS - IMAGE_EXTENSIONS)),
             ],
         )
 

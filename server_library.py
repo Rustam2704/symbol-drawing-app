@@ -3,9 +3,13 @@ import mimetypes
 import os
 import re
 import shutil
+from io import BytesIO
 from pathlib import Path
+from threading import Lock
 from urllib.parse import quote
 from uuid import uuid4
+
+from symbol_library import read_study_set
 
 
 ROOT = Path(__file__).resolve().parent
@@ -13,6 +17,10 @@ IMAGES_DIR = ROOT / "images"
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".ico", ".avif", ".gif", ".svg"}
 LIBRARY_EXTENSIONS = IMAGE_EXTENSIONS | {".pdf"}
 ARCHIVE_FOLDER = "crop-originals-signs-app"
+
+# One crop at a time: it checks, chooses names and replaces files as a single action.
+_crop_lock = Lock()
+_temporary_name = re.compile(r"\.crop-[0-9a-f]{32}\.tmp")
 
 
 def resolve_folder(raw_folder=""):
@@ -40,9 +48,8 @@ def resolve_named_file(folder, name):
 
 
 def resolve_selected_library_file(raw_path):
-    file_path = Path(raw_path).expanduser().resolve()
-    if not file_path.is_file():
-        raise ValueError("Selected file was not found.")
+    chosen = Path(raw_path).expanduser()
+    file_path = resolve_named_file(chosen.parent, chosen.name)
     if file_path.suffix.lower() not in LIBRARY_EXTENSIONS:
         raise ValueError("Selected file type is not supported.")
     return file_path
@@ -76,13 +83,19 @@ def make_item(path):
 
 
 def list_library_items(folder):
-    is_study_set = (folder / "manifest.json").is_file()
+    study_set = read_study_set(folder)
+    if study_set is None:
+        folders = [folder]
+    else:
+        # A generated set keeps its pictures in a folder for every font; one may be deleted.
+        folders = [path for path in (folder / font for font in study_set["files"]) if path.is_dir()]
+
     items = []
     for path in sorted(
-        folder.rglob("*") if is_study_set else folder.iterdir(),
+        (entry for source in folders for entry in source.iterdir()),
         key=lambda entry: str(entry).casefold(),
     ):
-        if path.suffix.lower() not in LIBRARY_EXTENSIONS or path.parent.name == ARCHIVE_FOLDER:
+        if path.suffix.lower() not in LIBRARY_EXTENSIONS:
             continue
         try:
             if path.is_file():
@@ -120,53 +133,88 @@ def get_available_path(folder, file_name):
         revision += 1
 
 
-def archive_original(folder, image_path):
-    """Copy the picture under a name that never replaces an earlier copy."""
-    archive_dir = folder / ARCHIVE_FOLDER
-    archive_dir.mkdir(parents=True, exist_ok=True)
+def write_like(path, content, picture):
+    """Write a complete new file with the date and the rights of the picture."""
+    # Readable by nobody else until it has the rights of the picture.
+    with open(path, "xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as target:
+        shutil.copyfileobj(content, target)
+    # The date of the file is the date the symbol was added; a crop does not change it.
+    shutil.copystat(picture, path)
+
+
+def move_to_free_name(source, folder, file_name):
+    """Give a finished file a name that nobody has; an existing file is never replaced."""
     while True:
-        archived_path = get_available_path(archive_dir, image_path.name)
+        path = get_available_path(folder, file_name)
         try:
-            with image_path.open("rb") as source, archived_path.open("xb") as target:
-                shutil.copyfileobj(source, target)
+            # Taken by an empty file first: unlike a hard link, every file system can do this.
+            path.open("xb").close()
         except FileExistsError:
             continue
-        except OSError:
-            archived_path.unlink(missing_ok=True)
+        try:
+            os.replace(source, path)
+        except BaseException:
+            path.unlink(missing_ok=True)
             raise
-        shutil.copystat(image_path, archived_path)
-        return archived_path
+        return path
+
+
+def discard_unfinished_crops(archive_dir):
+    """Remove what a server killed in the middle of a crop has left behind."""
+    for path in archive_dir.iterdir():
+        if _temporary_name.fullmatch(path.name):
+            path.unlink(missing_ok=True)
 
 
 def save_cropped_image(folder, image_path, cropped_mime, cropped_bytes, expected_version=None):
-    if expected_version and file_version(image_path) != expected_version:
-        raise ValueError(
-            "The picture was changed by another program after it was opened. "
-            "Press Refresh, open it again and repeat the crop."
+    """Keep the original in the archive folder and put the cropped picture in its place.
+
+    A crop that fails leaves the folder as it was.
+    """
+    with _crop_lock:
+        if not image_path.is_file() or (
+            expected_version and file_version(image_path) != expected_version
+        ):
+            raise ValueError(
+                "The picture was changed by another program after it was opened. "
+                "Press Refresh, open it again and repeat the crop."
+            )
+
+        archive_dir = folder / ARCHIVE_FOLDER
+        archive_is_new = not archive_dir.exists()
+        archive_dir.mkdir(exist_ok=True)
+        discard_unfinished_crops(archive_dir)
+
+        new_picture, original_copy = (
+            archive_dir / f".crop-{uuid4().hex}.tmp" for _ in range(2)
         )
-
-    output_path = image_path
-    if image_path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"} or (
-        cropped_mime == "image/png" and image_path.suffix.lower() != ".png"
-    ):
-        output_path = get_available_path(folder, f"{image_path.stem}.png")
-
-    original_stat = image_path.stat()
-    temporary_path = output_path.with_name(f".{output_path.name}.{uuid4().hex}.tmp")
-    try:
-        # The new picture is complete on disk before anything old is copied or replaced.
-        temporary_path.write_bytes(cropped_bytes)
-        # The date of the file is the date the symbol was added; a crop does not change it.
-        os.utime(temporary_path, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
-        archived_path = archive_original(folder, image_path)
-        os.replace(temporary_path, output_path)
-    finally:
-        temporary_path.unlink(missing_ok=True)
-
-    if output_path != image_path:
+        created = [new_picture, original_copy]
         try:
-            image_path.unlink()
-        except OSError:
-            # In use by another program. The crop is saved; the caller sees the old file is left.
-            pass
-    return output_path, archived_path
+            # Both files are complete on disk before anything the user knows is touched.
+            write_like(new_picture, BytesIO(cropped_bytes), image_path)
+            with image_path.open("rb") as original:
+                write_like(original_copy, original, image_path)
+
+            archived_path = move_to_free_name(original_copy, archive_dir, image_path.name)
+            created.append(archived_path)
+            if image_path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"} or (
+                cropped_mime == "image/png" and image_path.suffix.lower() != ".png"
+            ):
+                output_path = move_to_free_name(new_picture, folder, f"{image_path.stem}.png")
+            else:
+                output_path = image_path
+                os.replace(new_picture, output_path)
+        except BaseException:
+            for path in created:
+                path.unlink(missing_ok=True)
+            if archive_is_new and not any(archive_dir.iterdir()):
+                archive_dir.rmdir()
+            raise
+
+        if output_path != image_path:
+            try:
+                image_path.unlink()
+            except OSError:
+                # In use by another program. The crop is saved; the caller sees the old file is left.
+                pass
+        return output_path, archived_path

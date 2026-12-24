@@ -1,9 +1,17 @@
+import socket
 import sys
 import unittest
+from fnmatch import fnmatchcase
 from unittest.mock import Mock, patch
 
 import native_file_dialogs
 import portal_file_dialog
+from server_library import IMAGE_EXTENSIONS, LIBRARY_EXTENSIONS
+
+try:
+    from gi.repository import Gio, GLib
+except ImportError:
+    Gio = GLib = None
 
 
 class NativeFileDialogTests(unittest.TestCase):
@@ -42,11 +50,19 @@ class NativeFileDialogTests(unittest.TestCase):
     @patch("native_file_dialogs._uses_portal", return_value=True)
     @patch("portal_file_dialog.choose_path", return_value="/images/symbol.png")
     def test_linux_uses_the_dialog_of_the_desktop(self, choose_path, _uses_portal):
-        self.assertEqual(native_file_dialogs.select_image_or_pdf("/images", 20, 30), "/images/symbol.png")
-        choose_path.assert_called_once_with(title="Choose image or PDF", initial_dir="/images")
+        client = Mock()
+        self.assertEqual(
+            native_file_dialogs.select_image_or_pdf("/images", 20, 30, client=client),
+            "/images/symbol.png",
+        )
+        choose_path.assert_called_once_with(
+            title="Choose image or PDF", initial_dir="/images", client=client
+        )
 
-        native_file_dialogs.select_image_folder("/images", 20, 30)
-        choose_path.assert_called_with(title="Select image folder", initial_dir="/images", directory=True)
+        native_file_dialogs.select_image_folder("/images", 20, 30, client=client)
+        choose_path.assert_called_with(
+            title="Select image folder", initial_dir="/images", directory=True, client=client
+        )
 
     @patch("native_file_dialogs._uses_portal", return_value=True)
     @patch("portal_file_dialog.choose_path")
@@ -63,6 +79,108 @@ class NativeFileDialogTests(unittest.TestCase):
         with patch.dict(sys.modules, {"gi": None, "gi.repository": None}):
             with self.assertRaisesRegex(RuntimeError, "python-gobject"):
                 portal_file_dialog.choose_path(title="Choose", initial_dir="/images")
+
+    def test_dialog_offers_exactly_what_the_server_accepts(self):
+        accepted = {
+            "Images and PDF": LIBRARY_EXTENSIONS,
+            "Images": IMAGE_EXTENSIONS,
+            "PDF": {".pdf"},
+        }
+        offered = {
+            label: [pattern for _, pattern in patterns]
+            for label, patterns in portal_file_dialog._FILTERS
+        }
+        self.assertEqual(offered.keys(), accepted.keys())
+        for label, patterns in offered.items():
+            for extension in LIBRARY_EXTENSIONS | {".jfif", ".jpe", ".txt"}:
+                for name in (f"a{extension}", f"A{extension.upper()}"):
+                    with self.subTest(label=label, name=name):
+                        self.assertEqual(
+                            any(fnmatchcase(name, pattern) for pattern in patterns),
+                            extension in accepted[label],
+                        )
+
+
+class FakeBus:
+    """The desktop's side of the dialog: on_open plays what happens while it is shown."""
+
+    def __init__(self, on_open, close_error=None):
+        self.on_open = on_open
+        self.close_error = close_error
+        self.calls = []
+
+    def get_unique_name(self):
+        return ":1.5"
+
+    def signal_subscribe(self, *args):
+        self.request_path = args[3]
+        self.on_response = args[-1]
+        return 1
+
+    def signal_unsubscribe(self, _subscription):
+        self.on_response = None
+
+    def call_sync(self, _name, path, _interface, method, *_rest):
+        self.calls.append((method, path))
+        if method == "OpenFile":
+            self.on_open(self)
+        elif self.close_error:
+            raise self.close_error
+
+    def answer(self, uri):
+        """The answer arrives as an event in the loop of the thread that waits for it."""
+        results = {"uris": GLib.Variant("as", [uri])}
+
+        def deliver(*_):
+            self.on_response(None, "", "", "", "", GLib.Variant("(ua{sv})", (0, results)))
+            return False
+
+        source = GLib.idle_source_new()
+        source.set_callback(deliver)
+        source.attach(GLib.MainContext.get_thread_default())
+
+
+@unittest.skipUnless(GLib, "needs python-gobject")
+class PortalDialogTests(unittest.TestCase):
+    def setUp(self):
+        self.client, self.page = socket.socketpair()
+        self.addCleanup(self.client.close)
+        self.addCleanup(self.page.close)
+        for patcher in (
+            patch("native_file_dialogs._uses_portal", return_value=True),
+            patch.object(Gio, "bus_watch_name_on_connection", return_value=1),
+            patch.object(Gio, "bus_unwatch_name"),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def select(self, bus):
+        with patch.object(Gio, "bus_get_sync", return_value=bus):
+            return native_file_dialogs.select_image_or_pdf("/images", 20, 30, client=self.client)
+
+    def test_dialog_closes_together_with_its_page(self):
+        bus = FakeBus(lambda _bus: self.page.close())
+        with self.assertRaises(native_file_dialogs.DialogAbandoned):
+            self.select(bus)
+        self.assertEqual([method for method, _ in bus.calls], ["OpenFile", "Close"])
+        self.assertEqual(bus.calls[1][1], bus.request_path)
+        self.assertFalse(native_file_dialogs._dialog_lock.locked())
+
+    def test_dialog_of_a_page_that_stays_returns_the_choice(self):
+        def on_open(bus):
+            # More bytes from the page are not its farewell.
+            self.page.sendall(b"\r\n")
+            bus.answer("file:///images/%E4%B8%80.png")
+
+        bus = FakeBus(on_open)
+        self.assertEqual(self.select(bus), "/images/一.png")
+        self.assertEqual([method for method, _ in bus.calls], ["OpenFile"])
+
+    def test_dialog_that_cannot_be_closed_is_named(self):
+        bus = FakeBus(lambda _bus: self.page.close(), close_error=GLib.Error("no such request"))
+        with self.assertRaisesRegex(native_file_dialogs.DialogAbandoned, "no such request"):
+            self.select(bus)
+        self.assertFalse(native_file_dialogs._dialog_lock.locked())
 
 
 if __name__ == "__main__":

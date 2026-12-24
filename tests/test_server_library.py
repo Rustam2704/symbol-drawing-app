@@ -1,15 +1,19 @@
 import base64
 import json
 import os
+import sys
 import tempfile
 import unittest
 from email.utils import formatdate
-from http.client import HTTPConnection
+from http.client import HTTPConnection, RemoteDisconnected
 from pathlib import Path
-from threading import Thread
-from unittest.mock import patch
+from threading import Event, Thread
+from unittest.mock import Mock, patch
 from urllib.parse import quote
 
+import server
+import server_library
+from native_file_dialogs import DialogAbandoned
 from server import DrawingAppHandler, DrawingAppServer
 from server_library import (
     ARCHIVE_FOLDER,
@@ -21,6 +25,41 @@ from server_library import (
     resolve_selected_library_file,
     save_cropped_image,
 )
+
+
+def names_in(folder):
+    return sorted(path.name for path in folder.iterdir())
+
+
+def run_overlapping(first, second):
+    """Start the second crop while the first is in the middle; tell whether it had to wait."""
+    inside, release = Event(), Event()
+    move = server_library.move_to_free_name
+    results = [None, None]
+
+    def held_move(*args):
+        if not inside.is_set():
+            inside.set()
+            release.wait(5)
+        return move(*args)
+
+    def run(index, crop):
+        try:
+            results[index] = crop()
+        except Exception as error:
+            results[index] = error
+
+    with patch("server_library.move_to_free_name", side_effect=held_move):
+        threads = [Thread(target=run, args=job) for job in ((0, first), (1, second))]
+        threads[0].start()
+        inside.wait(5)
+        threads[1].start()
+        threads[1].join(0.3)
+        waited = threads[1].is_alive()
+        release.set()
+        for thread in threads:
+            thread.join(5)
+    return (*results, waited)
 
 
 class ServerLibraryTests(unittest.TestCase):
@@ -61,9 +100,24 @@ class ServerLibraryTests(unittest.TestCase):
                 path.write_bytes(b"content")
             self.assertEqual([item["name"] for item in list_library_items(folder)], ["symbol.png"])
 
-            # A generated set keeps its pictures in a folder for every font.
-            (folder / "manifest.json").write_text("{}", encoding="utf-8")
-            self.assertEqual([item["name"] for item in list_library_items(folder)], ["a.svg", "symbol.png"])
+            # A manifest of some other program says nothing about the folders below.
+            manifest = folder / "manifest.json"
+            manifest.write_text("{}", encoding="utf-8")
+            self.assertEqual([item["name"] for item in list_library_items(folder)], ["symbol.png"])
+
+            # A generated set keeps its pictures in a folder for every font it names.
+            (folder / "other").mkdir()
+            (folder / "other" / "b.svg").write_bytes(b"content")
+            files = {"font": [{"character": "一", "name": "a.svg"}], "deleted": []}
+            manifest.write_text(json.dumps({"characters": ["一"], "files": files}), encoding="utf-8")
+            self.assertEqual([item["name"] for item in list_library_items(folder)], ["a.svg"])
+
+    def test_archive_folder_opened_itself_lists_its_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / ARCHIVE_FOLDER
+            archive.mkdir()
+            (archive / "symbol.png").write_bytes(b"original")
+            self.assertEqual([item["name"] for item in list_library_items(archive)], ["symbol.png"])
 
     def test_selected_library_file_is_resolved_and_validated(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -78,6 +132,21 @@ class ServerLibraryTests(unittest.TestCase):
                 resolve_selected_library_file(unsupported_path)
             with self.assertRaisesRegex(ValueError, "not found"):
                 resolve_selected_library_file(folder / "missing.png")
+
+    @unittest.skipIf(os.name == "nt", "links need special rights on Windows")
+    def test_selected_link_stays_itself(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            for name in ("originals", "links"):
+                (root / name).mkdir()
+            (root / "originals" / "no-extension").write_bytes(b"image")
+            link = root / "links" / "symbol.png"
+            link.symlink_to(root / "originals" / "no-extension")
+            (root / "shortcut").symlink_to(root / "links")
+
+            self.assertEqual(resolve_selected_library_file(link), link)
+            # The folder is resolved, as it is for every listed file.
+            self.assertEqual(resolve_selected_library_file(root / "shortcut" / "symbol.png"), link)
 
     def test_crop_save_replaces_png_atomically_and_archives_original(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -162,11 +231,120 @@ class ServerLibraryTests(unittest.TestCase):
             folder = Path(directory)
             image = folder / "symbol.png"
             image.write_bytes(b"original")
-            with patch("server_library.archive_original", side_effect=OSError("the disk is full")):
+            with patch("server_library.move_to_free_name", side_effect=OSError("the disk is full")):
                 with self.assertRaisesRegex(OSError, "the disk is full"):
                     save_cropped_image(folder, image, "image/png", b"cropped")
             self.assertEqual(image.read_bytes(), b"original")
             self.assertEqual([path.name for path in folder.iterdir()], ["symbol.png"])
+
+    def test_crop_that_cannot_be_put_in_place_leaves_no_copies(self):
+        replace = os.replace
+        for name, blocked in (("symbol.png", "symbol.png"), ("symbol.svg", "symbol.png")):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                folder = Path(directory)
+                image = folder / name
+                image.write_bytes(b"original")
+                archive = folder / ARCHIVE_FOLDER
+                archive.mkdir()
+                (archive / name).write_bytes(b"an earlier original")
+
+                def refuse(source, target):
+                    if Path(target) == folder / blocked:
+                        raise PermissionError("in use")
+                    return replace(source, target)
+
+                with patch("server_library.os.replace", side_effect=refuse):
+                    for _ in range(2):
+                        with self.assertRaisesRegex(PermissionError, "in use"):
+                            save_cropped_image(folder, image, "image/png", b"cropped")
+
+                self.assertEqual(image.read_bytes(), b"original")
+                self.assertEqual(names_in(folder), sorted([ARCHIVE_FOLDER, name]))
+                self.assertEqual(names_in(archive), [name])
+                self.assertEqual((archive / name).read_bytes(), b"an earlier original")
+
+    def test_overlapping_crops_of_two_pictures_keep_both(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            for name in ("x.svg", "x.gif"):
+                (folder / name).write_bytes(name.encode())
+            first, second, waited = run_overlapping(
+                lambda: save_cropped_image(folder, folder / "x.svg", "image/png", b"cropped svg"),
+                lambda: save_cropped_image(folder, folder / "x.gif", "image/png", b"cropped gif"),
+            )
+            self.assertTrue(waited)
+            self.assertEqual([path.name for path in first], ["x.png", "x.svg"])
+            self.assertEqual([path.name for path in second], ["x.2.png", "x.gif"])
+            self.assertEqual((folder / "x.png").read_bytes(), b"cropped svg")
+            self.assertEqual((folder / "x.2.png").read_bytes(), b"cropped gif")
+            for name in ("x.svg", "x.gif"):
+                self.assertEqual((folder / ARCHIVE_FOLDER / name).read_bytes(), name.encode())
+
+    def test_overlapping_crops_of_one_picture_do_not_replace_each_other(self):
+        for name in ("y.png", "y.gif"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                folder = Path(directory)
+                image = folder / name
+                image.write_bytes(b"original")
+                version = file_version(image)
+                first, second, waited = run_overlapping(
+                    lambda: save_cropped_image(folder, image, "image/png", b"first", version),
+                    lambda: save_cropped_image(folder, image, "image/png", b"second", version),
+                )
+                self.assertTrue(waited)
+                self.assertEqual(first[0].read_bytes(), b"first")
+                self.assertIsInstance(second, ValueError)
+                self.assertIn("was changed", str(second))
+                self.assertEqual(names_in(folder), sorted([ARCHIVE_FOLDER, "y.png"]))
+                self.assertEqual(names_in(folder / ARCHIVE_FOLDER), [name])
+                self.assertEqual((folder / ARCHIVE_FOLDER / name).read_bytes(), b"original")
+
+    def test_new_name_taken_in_the_last_moment_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            source = folder / "finished.tmp"
+            source.write_bytes(b"cropped")
+            taken = folder / "symbol.png"
+            taken.write_bytes(b"somebody else's")
+            free = folder / "symbol.2.png"
+            with patch("server_library.get_available_path", side_effect=[taken, free]):
+                self.assertEqual(server_library.move_to_free_name(source, folder, "symbol.png"), free)
+            self.assertEqual(taken.read_bytes(), b"somebody else's")
+            self.assertEqual(free.read_bytes(), b"cropped")
+
+    def test_crop_accepts_a_name_of_eighty_chinese_characters(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            for suffix in (".png", ".svg"):
+                image = folder / f"{'字' * 80}{suffix}"
+                image.write_bytes(b"original")
+                output, archived = save_cropped_image(folder, image, "image/png", b"cropped")
+                self.assertEqual(output.read_bytes(), b"cropped")
+                self.assertEqual(archived.name, image.name)
+
+    @unittest.skipIf(os.name == "nt", "Windows has no such rights")
+    def test_crop_keeps_the_rights_of_the_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            for name, mode in (("private.png", 0o600), ("shared.jpg", 0o664)):
+                image = folder / name
+                image.write_bytes(b"original")
+                image.chmod(mode)
+                output, archived = save_cropped_image(folder, image, "image/png", b"cropped")
+                self.assertEqual(output.stat().st_mode & 0o777, mode)
+                self.assertEqual(archived.stat().st_mode & 0o777, mode)
+
+    def test_next_crop_removes_what_a_killed_server_left(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            image = folder / "symbol.png"
+            image.write_bytes(b"original")
+            archive = folder / ARCHIVE_FOLDER
+            archive.mkdir()
+            (archive / f".crop-{'0' * 32}.tmp").write_bytes(b"half a pic")
+            (archive / ".mine.tmp").write_bytes(b"not made by a crop")
+            save_cropped_image(folder, image, "image/png", b"cropped")
+            self.assertEqual(names_in(archive), [".mine.tmp", "symbol.png"])
 
 
 class ServerTests(unittest.TestCase):
@@ -241,11 +419,155 @@ class ServerTests(unittest.TestCase):
             {},
             {"Host": f"localhost:{port}"},
             {"Origin": f"http://127.0.0.1:{port}", "Sec-Fetch-Site": "same-origin"},
-            {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"},
+            {
+                "Sec-Fetch-Site": "cross-site",
+                "Sec-Fetch-Mode": "navigate",
+                "Sec-Fetch-Dest": "document",
+            },
         ]
         for headers in own:
             with self.subTest(headers=headers):
                 self.assertEqual(self.request("/index.html", headers=headers)[0], 200)
+
+    def test_other_sites_cannot_put_a_page_into_a_frame(self):
+        for destination in ("iframe", "frame", "embed", "object", None):
+            headers = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"}
+            if destination:
+                headers["Sec-Fetch-Dest"] = destination
+            with self.subTest(destination=destination):
+                self.assertEqual(self.request("/", headers=headers)[0], 403)
+
+    def test_every_answer_forbids_framing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            picture = Path(directory) / "symbol.svg"
+            picture.write_bytes(b"<svg/>")
+            modified = formatdate(int((server.ROOT / "index.html").stat().st_mtime), usegmt=True)
+            answers = [
+                ("/", {}, 200),
+                ("/", {"If-Modified-Since": modified}, 304),
+                ("/generate", {}, 200),
+                ("/learn", {}, 200),
+                ("/app.js", {}, 200),
+                ("/api/symbol-fonts", {}, 200),
+                (f"/api/file?dir={quote(directory)}&name=symbol.svg", {}, 200),
+                ("/api/file?name=missing.png", {}, 404),
+                ("/missing", {}, 404),
+                ("/", {"Host": "pad.example"}, 403),
+            ]
+            for path, headers, expected in answers:
+                with self.subTest(path=path, expected=expected):
+                    status, received, _ = self.request(path, headers=headers)
+                    self.assertEqual(status, expected)
+                    self.assertEqual(received.get_all("X-Frame-Options"), ["DENY"])
+                    policies = received.get_all("Content-Security-Policy")
+                    self.assertEqual(len(policies), 1)
+                    self.assertIn("frame-ancestors 'none'", policies[0])
+
+    def test_only_the_programs_own_files_have_the_rights_of_a_page(self):
+        own = ("index.html", "app.js", "styles.css", "modules/a.js", "web/a.js", "vendor/a.js",
+               "assets/a.svg", "references/a.html")
+        foreign = ("images/a.svg", "images/a.html", "study-sets/set/font/a.svg",
+                   "symbol-libraries/a.svg", "anything/a.html", "a.svg")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            with patch("server.ROOT", root):
+                for name in (*own, *foreign):
+                    path = root / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b"content")
+                    for method in ("GET", "HEAD"):
+                        with self.subTest(name=name, method=method):
+                            status, headers, _ = self.request(f"/{name}", method)
+                            policy = headers.get("Content-Security-Policy")
+                            self.assertEqual(status, 200)
+                            self.assertEqual("sandbox; default-src 'none'" in policy, name in foreign)
+
+    def test_unforeseen_error_is_answered_and_logged(self):
+        cases = (
+            ("/api/symbol-sets", "GET", "server.list_study_sets"),
+            ("/api/open-study-folder", "POST", "server.DrawingAppHandler.open_study_folder"),
+        )
+        for path, method, broken in cases:
+            with (
+                self.subTest(path=path),
+                patch(broken, side_effect=RuntimeError("broken \udcff")),
+                patch("server.DrawingAppHandler.log_message") as log,
+            ):
+                status, headers, body = self.request(path, method)
+                self.assertEqual(status, 500)
+                self.assertIn("application/json", headers.get("Content-Type"))
+                self.assertEqual(json.loads(body), {"ok": False, "error": "broken \\udcff"})
+                log.assert_called_once()
+
+    @unittest.skipUnless(sys.platform == "linux", "other systems do not allow such a name")
+    def test_folder_whose_name_is_not_text_gets_an_answer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            os.mkdir(os.fsencode(directory) + b"/\xff")
+            os.symlink(b"\xff", os.fsencode(directory) + b"/link")
+            with patch("server.DrawingAppHandler.log_message"):
+                status, _, body = self.request(f"/api/images?dir={quote(directory)}/link")
+            self.assertEqual(status, 500)
+            self.assertFalse(json.loads(body)["ok"])
+
+    def test_error_in_the_middle_of_an_answer_adds_nothing_to_it(self):
+        def half_an_answer(handler):
+            handler.send_response(200)
+            handler.end_headers()
+            handler.wfile.write(b"half")
+            raise RuntimeError("broken")
+
+        with (
+            patch("server.DrawingAppHandler.send_hanzi", half_an_answer),
+            patch("server.DrawingAppHandler.log_message"),
+        ):
+            status, _, body = self.request("/api/hanzi")
+        self.assertEqual((status, body), (200, b"half"))
+
+    def test_dialog_belongs_to_the_connection_that_opened_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            picture = Path(directory).resolve() / "symbol.png"
+            picture.write_bytes(b"png")
+            ports = []
+
+            def select(*_args, client):
+                ports.append(client.getsockname()[1])
+                return str(picture)
+
+            with patch("server.select_image_or_pdf", side_effect=select):
+                _, _, body = self.request("/api/select-file")
+            self.assertEqual(json.loads(body)["item"]["name"], "symbol.png")
+            self.assertEqual(ports, [self.server.server_port])
+
+        for path, dialog in (
+            ("/api/select-file", "server.select_image_or_pdf"),
+            ("/api/select-folder", "server.select_image_folder"),
+        ):
+            with (
+                self.subTest(path=path),
+                patch(dialog, side_effect=DialogAbandoned("gone")),
+                patch("server.DrawingAppHandler.log_message") as log,
+                self.assertRaises(RemoteDisconnected),
+            ):
+                self.request(path)
+            log.assert_called_once()
+
+    def test_generated_set_is_described_as_learn_shows_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory).resolve() / "text"
+            (folder / "font").mkdir(parents=True)
+            (folder / "font" / "2.svg").write_bytes(b"<svg/>")
+            manifest = {
+                "characters": ["〇", "一"],
+                "fonts": ["font"],
+                "files": {"font": [{"character": "一", "name": "2.svg"}]},
+            }
+            (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            with patch("server.generate_study_set", return_value=(folder, manifest)):
+                status, _, body = self.request("/api/generate-symbol-set", "POST", payload={"name": "text"})
+            answer = json.loads(body)
+            self.assertEqual(status, 200)
+            self.assertEqual(answer["set"]["characters"], ["一"])
+            self.assertEqual([item["name"] for item in answer["items"]], ["2.svg"])
 
     def test_hidden_files_and_folder_lists_are_not_served(self):
         with tempfile.TemporaryDirectory() as directory, patch("server.ROOT", Path(directory)):
@@ -314,6 +636,27 @@ class ServerTests(unittest.TestCase):
             self.assertIn("changed by another program", json.loads(body)["error"])
             self.assertEqual(image.read_bytes(), b"cropped")
             self.assertEqual([path.name for path in (folder / ARCHIVE_FOLDER).iterdir()], ["symbol.png"])
+
+
+class ServerStartTests(unittest.TestCase):
+    @patch("builtins.print")
+    @patch("server.os.chdir")
+    def test_unfinished_sets_are_removed_only_by_the_server_that_has_the_port(self, _chdir, _print):
+        calls = Mock()
+        with (
+            patch("server.discard_unfinished_sets", calls.discard),
+            patch("server.DrawingAppServer") as create,
+        ):
+            create.return_value.__enter__.return_value = create.return_value
+            create.return_value.serve_forever = calls.serve
+            server.main()
+            self.assertEqual([call[0] for call in calls.mock_calls], ["discard", "serve"])
+
+            calls.reset_mock()
+            create.side_effect = OSError(98, "Address already in use")
+            with self.assertRaisesRegex(SystemExit, "is not free"):
+                server.main()
+            self.assertEqual(calls.mock_calls, [])
 
 
 if __name__ == "__main__":

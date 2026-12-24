@@ -9,7 +9,7 @@ import sys
 from email.utils import formatdate
 from pathlib import Path
 
-from native_file_dialogs import select_image_folder, select_image_or_pdf
+from native_file_dialogs import DialogAbandoned, select_image_folder, select_image_or_pdf
 
 from server_library import (
     IMAGE_EXTENSIONS,
@@ -29,6 +29,8 @@ from server_library import (
 from symbol_library import (
     FONT_SOURCES,
     STUDY_SETS,
+    describe_study_set,
+    discard_unfinished_sets,
     generate_study_set,
     get_hanzi,
     list_study_sets,
@@ -38,6 +40,27 @@ from symbol_library import (
 PORT = int(os.environ.get("PORT", "5173"))
 JSON_LIMIT = 30 * 1024 * 1024
 CROP_LIMIT = 256 * 1024 * 1024
+
+# The program itself: its pages, styles and scripts in the top folder, and these folders.
+PROGRAM_FILE_TYPES = {".html", ".css", ".js"}
+PROGRAM_FOLDERS = {"modules", "web", "vendor", "assets", "references"}
+USER_FILE_POLICY = "sandbox; default-src 'none'; style-src 'unsafe-inline'"
+
+
+def file_policy(path):
+    """The Content-Security-Policy of a file, whatever address it is asked for by.
+
+    A picture of the user opened on its own must not run scripts as a page of this server.
+    """
+    try:
+        parts = path.relative_to(ROOT).parts
+    except ValueError:
+        return USER_FILE_POLICY
+    if len(parts) == 1:
+        is_program = path.suffix.lower() in PROGRAM_FILE_TYPES
+    else:
+        is_program = parts[0] in PROGRAM_FOLDERS
+    return "" if is_program else USER_FILE_POLICY
 
 
 def open_in_file_manager(folder):
@@ -73,12 +96,18 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
 
     def __init__(self, *args, **kwargs):
         self.cache_control_sent = False
+        self.content_policy = ""
+        self.answer_started = False
         super().__init__(*args, directory=str(ROOT), **kwargs)
 
     def log_request(self, code="-", size="-"):
         # One line per request says nothing to the user, and a console window that is held
         # by a text selection would block every answer.
         pass
+
+    def send_response(self, code, message=None):
+        self.answer_started = True
+        super().send_response(code, message)
 
     def send_header(self, keyword, value):
         if keyword.lower() == "cache-control":
@@ -89,6 +118,10 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
         if not self.cache_control_sent:
             self.send_header("Cache-Control", "no-cache")
         self.send_header("X-Content-Type-Options", "nosniff")
+        # Another site must not lay a page of the pad invisibly under its own buttons.
+        policies = [policy for policy in (self.content_policy, "frame-ancestors 'none'") if policy]
+        self.send_header("Content-Security-Policy", "; ".join(policies))
+        self.send_header("X-Frame-Options", "DENY")
         super().end_headers()
 
     def is_own_request(self):
@@ -103,10 +136,12 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
         site = self.headers.get("Sec-Fetch-Site")
         if site in {None, "same-origin", "none"}:
             return True
-        # A link on another site may open a page, but not call the API behind it.
+        # A link on another site may open a page in a tab, but neither put it into a frame
+        # nor call the API behind it.
         return (
             self.command in {"GET", "HEAD"}
             and self.headers.get("Sec-Fetch-Mode") == "navigate"
+            and self.headers.get("Sec-Fetch-Dest") == "document"
             and not urlparse(self.path).path.startswith("/api/")
         )
 
@@ -126,6 +161,7 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
             return None
         if path.is_dir():
             path = path / "index.html"
+        self.content_policy = file_policy(path)
         if "If-Modified-Since" in self.headers and path.is_file():
             # The base class answers "not modified" for every OLDER file as well, so a file
             # that was put back to an earlier state would never reach the browser.
@@ -141,9 +177,29 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
         super().do_HEAD()
 
     def do_GET(self):
-        if not self.is_own_request():
-            self.send_error(403)
-            return
+        self.answer(self.route_get)
+
+    def do_POST(self):
+        self.answer(self.route_post)
+
+    def answer(self, route):
+        """Run the handler of a request; what it did not foresee is answered here."""
+        try:
+            if self.is_own_request():
+                route()
+            else:
+                self.send_error(403)
+        except Exception as error:
+            self.log_error("%s %s failed: %r", self.command, self.path, error)
+            if self.answer_started:
+                # A second answer would become part of the first one.
+                self.close_connection = True
+                return
+            # A path that is not valid text may be part of the message, and could not be sent.
+            message = (str(error) or type(error).__name__).encode("utf-8", "backslashreplace")
+            self.send_json(500, {"ok": False, "error": message.decode("utf-8")})
+
+    def route_get(self):
         parsed = urlparse(self.path)
         if parsed.path in {"/generate", "/generate/"}:
             self.send_page("generate.html")
@@ -184,10 +240,7 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
 
         super().do_GET()
 
-    def do_POST(self):
-        if not self.is_own_request():
-            self.send_error(403)
-            return
+    def route_post(self):
         path = urlparse(self.path).path
         if path == "/api/crop-image":
             self.crop_image()
@@ -225,6 +278,7 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
             self.send_error(404)
             return
         body = page.read_bytes()
+        self.content_policy = file_policy(page)
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -253,6 +307,8 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
                     "ok": True,
                     "folder": str(folder.resolve()),
                     "manifest": manifest,
+                    # What Learn shows for this set: without the characters no font had.
+                    "set": describe_study_set(folder),
                     "items": items,
                 },
             )
@@ -281,13 +337,12 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
 
         with handle:
             size = os.fstat(handle.fileno()).st_size
+            self.content_policy = file_policy(file_path)
             self.send_response(200)
             self.send_header("Content-Type", mimetypes.guess_type(file_path.name)[0] or "application/octet-stream")
             # The address of a listed file carries its version, so the answer can be kept.
             versioned = bool(query.get("v", [""])[0])
             self.send_header("Cache-Control", "private, max-age=31536000" if versioned else "no-cache")
-            # A picture opened on its own must not run scripts as a page of this server.
-            self.send_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'")
             self.send_header("Content-Length", str(size))
             self.end_headers()
             try:
@@ -308,20 +363,24 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
 
     def select_folder(self):
         try:
-            selected = select_image_folder(*self.dialog_options())
+            selected = select_image_folder(*self.dialog_options(), client=self.connection)
             self.send_json(200, {"ok": True, "folder": str(selected or "")})
+        except DialogAbandoned as gone:
+            self.log_error("%s", gone)
         except Exception as error:
             self.send_json(400, {"ok": False, "error": str(error)})
 
     def select_file(self):
         try:
-            selected = select_image_or_pdf(*self.dialog_options())
+            selected = select_image_or_pdf(*self.dialog_options(), client=self.connection)
             if not selected:
                 self.send_json(200, {"ok": True, "item": None, "folder": ""})
                 return
 
             file_path = resolve_selected_library_file(selected)
             self.send_json(200, {"ok": True, "folder": str(file_path.parent), "item": make_item(file_path)})
+        except DialogAbandoned as gone:
+            self.log_error("%s", gone)
         except Exception as error:
             self.send_json(400, {"ok": False, "error": str(error)})
 
@@ -402,6 +461,8 @@ def main():
             f"The drawing app is probably running already: http://127.0.0.1:{PORT}"
         )
     with server:
+        # Only once the port is taken: another server may be building a set this very moment.
+        discard_unfinished_sets()
         print(f"Drawing app server: http://127.0.0.1:{PORT}", flush=True)
         try:
             server.serve_forever()
