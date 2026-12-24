@@ -1,21 +1,22 @@
-const BACKGROUND = "#f8f6f0";
 const OVERLAY = "rgba(32, 33, 36, 0.36)";
 const ACCENT = "#237c6b";
 
-function clearPreview(canvas, context) {
+function clearPreview(canvas, context, background) {
   context.clearRect(0, 0, canvas.width, canvas.height);
-  context.fillStyle = BACKGROUND;
+  context.fillStyle = background;
   context.fillRect(0, 0, canvas.width, canvas.height);
 }
 
-export function renderAreaCropPreview({ canvas, context, image, preview, selection, pixelRatio }) {
-  clearPreview(canvas, context);
+export function renderAreaCropPreview({ canvas, context, image, preview, selection, pixelRatio, background }) {
+  clearPreview(canvas, context, background);
   context.drawImage(image, preview.x, preview.y, preview.width, preview.height);
   if (!selection) return;
 
   context.save();
   context.fillStyle = OVERLAY;
   context.fillRect(0, 0, canvas.width, canvas.height);
+  context.fillStyle = background;
+  context.fillRect(selection.x, selection.y, selection.width, selection.height);
   context.drawImage(
     image,
     (selection.x - preview.x) / preview.scale,
@@ -33,8 +34,8 @@ export function renderAreaCropPreview({ canvas, context, image, preview, selecti
   context.restore();
 }
 
-export function renderFileCropPreview({ canvas, context, image, preview, selection, pixelRatio }) {
-  clearPreview(canvas, context);
+export function renderFileCropPreview({ canvas, context, image, preview, selection, pixelRatio, background }) {
+  clearPreview(canvas, context, background);
   const imageRect = {
     x: preview.x - preview.space.x * preview.scale,
     y: preview.y - preview.space.y * preview.scale,
@@ -50,6 +51,8 @@ export function renderFileCropPreview({ canvas, context, image, preview, selecti
   context.beginPath();
   context.rect(selection.x, selection.y, selection.width, selection.height);
   context.clip();
+  context.fillStyle = background;
+  context.fillRect(selection.x, selection.y, selection.width, selection.height);
   context.drawImage(image, imageRect.x, imageRect.y, imageRect.width, imageRect.height);
   context.restore();
 

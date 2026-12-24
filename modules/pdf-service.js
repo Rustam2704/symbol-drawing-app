@@ -2,6 +2,7 @@ export function createPdfService({
   pdfLibrary,
   workerSrc,
   canvasToImage,
+  askPassword = () => null,
   documentRef = globalThis.document,
 }) {
   if (pdfLibrary && workerSrc) {
@@ -23,6 +24,7 @@ export function createPdfService({
     canvas.width = viewport.width;
     canvas.height = viewport.height;
     await page.render({ canvasContext: context, viewport }).promise;
+    page.cleanup();
     return canvas;
   }
 
@@ -31,17 +33,44 @@ export function createPdfService({
     return canvasToImage(canvas);
   }
 
-  async function readBuffer(buffer) {
-    const documentProxy = await requireLibrary().getDocument({ data: buffer }).promise;
-    return {
-      documentProxy,
-      image: await renderPage(documentProxy, 1),
-      pageCount: documentProxy.numPages,
+  async function openDocument(buffer) {
+    const loading = requireLibrary().getDocument({
+      data: buffer,
+      // The document must not be able to run code of its own on the page.
+      isEvalSupported: false,
+      // Chinese text whose font is not inside the file is unreadable without these tables.
+      cMapUrl: new URL("./vendor/pdf-cmaps/", documentRef.baseURI).href,
+      cMapPacked: true,
+      standardFontDataUrl: new URL("./vendor/pdf-fonts/", documentRef.baseURI).href,
+    });
+    let cancelled = false;
+    loading.onPassword = (submitPassword, reason) => {
+      const password = askPassword(reason === pdfLibrary.PasswordResponses.INCORRECT_PASSWORD);
+      if (password === null) {
+        cancelled = true;
+        loading.destroy();
+      } else {
+        submitPassword(password);
+      }
     };
+    try {
+      return await loading.promise;
+    } catch (error) {
+      if (cancelled) error.name = "AbortError";
+      throw error;
+    }
   }
 
-  async function readFile(file) {
-    return readBuffer(await file.arrayBuffer());
+  async function readBuffer(buffer, wantedPage = 1) {
+    const documentProxy = await openDocument(buffer);
+    try {
+      const pageCount = documentProxy.numPages;
+      const pageNumber = Math.min(Math.max(1, wantedPage), pageCount);
+      return { documentProxy, image: await renderPage(documentProxy, pageNumber), pageCount, pageNumber };
+    } catch (error) {
+      disposeDocument(documentProxy);
+      throw error;
+    }
   }
 
   function disposeDocument(documentProxy) {
@@ -52,5 +81,5 @@ export function createPdfService({
     }
   }
 
-  return { disposeDocument, readBuffer, readFile, renderPage, renderPageCanvas };
+  return { disposeDocument, readBuffer, renderPage, renderPageCanvas };
 }

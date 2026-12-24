@@ -1,50 +1,47 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { cloneStrokes, createHistory } from "../modules/history.js";
+import { createHistory } from "../modules/history.js";
 
 function stroke(x) {
-  return [{ type: "freehand", color: "#000000", points: [{ x, y: x, pressure: 0.5 }] }];
+  return { type: "freehand", color: "#000000", points: [{ x, y: x, pressure: 0.5 }] };
 }
 
-test("cloneStrokes creates independent point data", () => {
-  const original = stroke(1);
-  const copy = cloneStrokes(original);
-  copy[0].points[0].x = 99;
-  assert.equal(original[0].points[0].x, 1);
-});
+test("history keeps 200 steps and releases the older ones", () => {
+  const history = createHistory();
+  for (let index = 1; index <= 205; index += 1) history.record("draw", [stroke(index)]);
 
-test("history keeps only the configured number of undo actions", () => {
-  const history = createHistory({ limit: 20 });
-  for (let index = 1; index <= 25; index += 1) {
-    history.record("draw", stroke(index));
-  }
+  let keptSteps = 0;
+  for (let node = history.current; node; node = node.parent) keptSteps += 1;
+  assert.equal(keptSteps, 201);
 
   let undoCount = 0;
   while (history.canUndo) {
     history.undo();
     undoCount += 1;
   }
-  assert.equal(undoCount, 20);
+  assert.equal(undoCount, 200);
+  assert.equal(history.current.strokes[0].points[0].x, 5);
+  assert.equal(history.undo(), null);
 });
 
-test("recorded snapshots do not change when source strokes mutate", () => {
+test("undo returns the undone step and the step it leads back to", () => {
   const history = createHistory();
-  const strokes = stroke(3);
-  const node = history.record("draw", strokes);
-  strokes[0].points[0].x = 10;
-  assert.equal(node.strokes[0].points[0].x, 3);
+  const drawing = history.record("draw", [stroke(1)]);
+  const deletion = history.record("delete", []);
+  const result = history.undo();
+  assert.equal(result.undoneNode, deletion);
+  assert.equal(result.targetNode, drawing);
+  assert.equal(history.current, drawing);
 });
 
-test("unchanged strokes share snapshot data while changed strokes are copied", () => {
+test("a recorded step keeps its own list and shares the strokes themselves", () => {
   const history = createHistory();
-  const firstStroke = stroke(1)[0];
-  const firstNode = history.record("draw", [firstStroke]);
-  const secondNode = history.record("draw", [firstStroke, stroke(2)[0]]);
-  assert.equal(secondNode.strokes[0], firstNode.strokes[0]);
-
-  firstStroke.points[0].x = 7;
-  const thirdNode = history.record("draw", [firstStroke]);
-  assert.notEqual(thirdNode.strokes[0], secondNode.strokes[0]);
-  assert.equal(thirdNode.strokes[0].points[0].x, 7);
+  const strokes = [stroke(1)];
+  const first = history.record("draw", strokes);
+  strokes.push(stroke(2));
+  const second = history.record("draw", strokes);
+  assert.equal(first.strokes.length, 1);
+  assert.equal(second.strokes.length, 2);
+  assert.equal(second.strokes[0], first.strokes[0]);
 });

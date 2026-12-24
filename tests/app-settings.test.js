@@ -3,13 +3,26 @@ import test from "node:test";
 
 import { createSettingsStore } from "../modules/app-settings.js";
 
-test("settings store persists valid preferences", () => {
+function memoryStorage() {
   const values = new Map();
-  const storage = {
+  return {
     getItem: (key) => values.get(key) ?? null,
     setItem: (key, value) => values.set(key, value),
   };
-  const settings = createSettingsStore(storage);
+}
+
+const PALETTE = {
+  paper: "#07052f",
+  panel: "#101040",
+  ink: "#b8f4f2",
+  line: "#33b5e0",
+  accent: "#10c0e0",
+  accentStrong: "#922b91",
+  danger: "#ff5566",
+};
+
+test("settings store persists valid preferences", () => {
+  const settings = createSettingsStore(memoryStorage());
   settings.writeBoolean("swapped", true);
   settings.writeTheme("violet");
   assert.equal(settings.readBoolean("swapped"), true);
@@ -25,13 +38,27 @@ test("settings store falls back safely when storage fails", () => {
       throw new Error("blocked");
     },
   };
-  const settings = createSettingsStore(storage);
-  assert.equal(settings.readTheme(), "current");
-  assert.equal(settings.readBoolean("swapped"), false);
-  assert.doesNotThrow(() => settings.writeTheme("dark"));
+  for (const settings of [createSettingsStore(storage), createSettingsStore(null)]) {
+    assert.equal(settings.readTheme(), "dark");
+    assert.equal(settings.readBoolean("swapped"), false);
+    assert.equal(settings.readPersonalTheme(), null);
+    assert.doesNotThrow(() => settings.writeTheme("violet"));
+  }
 });
 
-test("unknown themes resolve to current", () => {
-  const settings = createSettingsStore({ getItem: () => "unknown", setItem() {} });
-  assert.equal(settings.readTheme(), "current");
+test("unknown themes resolve to dark", () => {
+  for (const saved of ["unknown", "toString"]) {
+    const settings = createSettingsStore({ getItem: () => saved, setItem() {} });
+    assert.equal(settings.readTheme(), "dark");
+  }
+});
+
+test("personal theme is kept only when every colour is usable", () => {
+  const settings = createSettingsStore(memoryStorage());
+  settings.writePersonalTheme("violet", { ...PALETTE, ink: "#B8F4F2" });
+  assert.deepEqual(settings.readPersonalTheme(), { baseTheme: "violet", palette: PALETTE });
+
+  settings.writePersonalTheme("violet", { ...PALETTE, paper: "blue" });
+  settings.writePersonalTheme("unknown", PALETTE);
+  assert.deepEqual(settings.readPersonalTheme(), { baseTheme: "violet", palette: PALETTE });
 });

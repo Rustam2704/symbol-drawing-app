@@ -44,9 +44,11 @@ export function createImageCropService({ documentRef = document } = {}) {
       );
     }
 
-    if (extension === "jpg" || extension === "jpeg") return output.toDataURL("image/jpeg", 0.96);
-    if (extension === "webp") return output.toDataURL("image/webp", 0.96);
-    return output.toDataURL("image/png");
+    const type = { jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp" }[extension] || "image/png";
+    const dataUrl = output.toDataURL(type, 0.96);
+    // A browser answers with an empty address when the picture is larger than it can build.
+    if (!dataUrl.startsWith("data:image/")) throw new Error("This piece is too large for the browser to save.");
+    return dataUrl;
   }
 
   return { cropToDataUrl, readPixels };

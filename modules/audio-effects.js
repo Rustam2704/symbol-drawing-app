@@ -1,179 +1,68 @@
+const SNAP = "./assets/finger-snap3.ogg?v=2";
+const REVERSED_SNAP = "./assets/finger-snap3-reversed.ogg";
+const REVERSED_BELL = "./assets/bell-reverse-2x.ogg";
+const DUST = Array.from({ length: 6 }, (_, index) => `./assets/thanos_dust_${index + 1}-2x.ogg`);
+
 export function createAudioEffects({
-  deleteRate = 2,
-  reverseRate = 2,
   windowRef = globalThis.window || {},
   fetchImpl = globalThis.fetch,
   schedulePrepare = (callback) => callback(),
 } = {}) {
   const AudioContextClass = windowRef.AudioContext || windowRef.webkitAudioContext;
-  const OfflineAudioContextClass = windowRef.OfflineAudioContext || windowRef.webkitOfflineAudioContext;
+  const sounds = new Map();
+  const reversePlayback = new Set();
   let audioContext = null;
-  const activeDeleteSources = new Set();
-  const activeReverseSources = new Set();
-  let preparedDeleteSounds = null;
-  let preparedReverseSounds = null;
 
-  function ensureAudioContext() {
-    if (!audioContext && AudioContextClass) audioContext = new AudioContextClass();
-    return audioContext;
-  }
-
-  async function renderAcceleratedBuffer(buffer, rate) {
-    const duration = buffer.duration / rate;
-    const offline = new OfflineAudioContextClass(
-      buffer.numberOfChannels,
-      Math.ceil(duration * audioContext.sampleRate),
-      audioContext.sampleRate,
-    );
-    const source = offline.createBufferSource();
-    source.buffer = buffer;
-    source.playbackRate.value = rate;
-    source.connect(offline.destination);
-    source.start(0);
-    return offline.startRendering();
-  }
-
-  async function prepareDeleteSounds() {
-    if (!ensureAudioContext() || !OfflineAudioContextClass) {
-      return;
-    }
-
+  async function prepareSound(path) {
     try {
-      const paths = [
-        "./assets/finger-snap3.ogg?v=2",
-        ...Array.from({ length: 6 }, (_, index) => `./assets/thanos_dust_${index + 1}.mp3`),
-      ];
-      const encoded = await Promise.all(
-        paths.map(async (path) => {
-          const response = await fetchImpl(path);
-          if (!response.ok) {
-            throw new Error(`Could not preload ${path}`);
-          }
-          return response.arrayBuffer();
-        }),
-      );
-      const decoded = await Promise.all(encoded.map((source) => audioContext.decodeAudioData(source)));
-      preparedDeleteSounds = {
-        snaps: decoded.slice(0, 1),
-        dust: await Promise.all(decoded.slice(1, 7).map((buffer) => renderAcceleratedBuffer(buffer, deleteRate))),
-      };
-    } catch {
-      preparedDeleteSounds = null;
+      const response = await fetchImpl(path);
+      if (!response.ok) throw new Error(String(response.status));
+      sounds.set(path, await audioContext.decodeAudioData(await response.arrayBuffer()));
+    } catch (error) {
+      // The others still play without this one.
+      console.warn(`The sound ${path} did not load.`, error);
     }
   }
 
-  async function prepareReverseSounds() {
-    if (!ensureAudioContext() || !OfflineAudioContextClass) {
-      return;
-    }
-
-    try {
-      const paths = [
-        ...Array.from({ length: 3 }, (_, index) => `./assets/finger-snap${index + 1}-reversed.ogg`),
-        "./assets/bell-reverse.ogg?v=2",
-      ];
-      const encoded = await Promise.all(
-        paths.map(async (path) => {
-          const response = await fetchImpl(path);
-          if (!response.ok) {
-            throw new Error(`Could not preload ${path}`);
-          }
-          return response.arrayBuffer();
-        }),
-      );
-      const decoded = await Promise.all(encoded.map((source) => audioContext.decodeAudioData(source)));
-      preparedReverseSounds = {
-        snaps: decoded.slice(0, 3),
-        bell: await renderAcceleratedBuffer(decoded[3], reverseRate),
-      };
-    } catch {
-      preparedReverseSounds = null;
-    }
+  function prepare() {
+    if (!AudioContextClass) return Promise.resolve();
+    audioContext = new AudioContextClass();
+    return Promise.all([SNAP, REVERSED_SNAP, REVERSED_BELL, ...DUST].map(prepareSound));
   }
 
-  function playPreparedDeleteSound() {
-    if (!audioContext || !preparedDeleteSounds) {
-      return;
-    }
+  function play(paths) {
+    const buffers = paths.map((path) => sounds.get(path)).filter(Boolean);
+    if (!buffers.length) return () => {};
 
     audioContext.resume();
-    const buffers = [
-      preparedDeleteSounds.snaps[Math.floor(Math.random() * preparedDeleteSounds.snaps.length)],
-      preparedDeleteSounds.dust[Math.floor(Math.random() * preparedDeleteSounds.dust.length)],
-    ];
     const startTime = audioContext.currentTime + 0.005;
-    buffers.forEach((buffer) => {
+    const sources = buffers.map((buffer) => {
       const source = audioContext.createBufferSource();
       source.buffer = buffer;
       source.connect(audioContext.destination);
-      activeDeleteSources.add(source);
-      source.addEventListener("ended", () => activeDeleteSources.delete(source), { once: true });
       source.start(startTime);
+      return source;
     });
+    return () => sources.forEach((source) => source.stop());
   }
 
-  function stopDeleteSounds() {
-    activeDeleteSources.forEach((source) => {
-      try {
-        source.stop();
-      } catch {
-        // A source may already have finished between the click and this loop.
-      }
-    });
-    activeDeleteSources.clear();
+  function stopReverseSounds() {
+    reversePlayback.forEach((stop) => stop());
+    reversePlayback.clear();
   }
 
-  function playReverseSound() {
-    if (!audioContext || !preparedReverseSounds) {
-      return;
-    }
-
-    audioContext.resume();
-    const buffers = [
-      preparedReverseSounds.snaps[Math.floor(Math.random() * preparedReverseSounds.snaps.length)],
-      preparedReverseSounds.bell,
-    ];
-    const startTime = audioContext.currentTime + 0.005;
-    buffers.forEach((buffer) => {
-      const source = audioContext.createBufferSource();
-      source.buffer = buffer;
-      source.connect(audioContext.destination);
-      activeReverseSources.add(source);
-      source.addEventListener("ended", () => activeReverseSources.delete(source), { once: true });
-      source.start(startTime);
-    });
-  }
-
-  function stopSources(sources) {
-    sources.forEach((source) => {
-      try {
-        source.stop();
-      } catch {
-        // The source may already be stopped.
-      }
-    });
-    sources.clear();
-  }
-
-  function dispose() {
-    stopSources(activeDeleteSources);
-    stopSources(activeReverseSources);
-    const closeResult = audioContext?.close?.();
-    closeResult?.catch?.(() => {});
-    audioContext = null;
-    preparedDeleteSounds = null;
-    preparedReverseSounds = null;
-  }
-
-  schedulePrepare(() => {
-    prepareDeleteSounds();
-    prepareReverseSounds();
-  });
+  schedulePrepare(prepare);
 
   return {
-    dispose,
-    playPreparedDeleteSound,
-    playReverseSound,
-    stopDeleteSounds,
+    // Returns the function that silences this one deletion.
+    playDeleteSound() {
+      stopReverseSounds();
+      const loadedDust = DUST.filter((path) => sounds.has(path));
+      return play([SNAP, loadedDust[Math.floor(Math.random() * loadedDust.length)]]);
+    },
+
+    playReverseSound() {
+      reversePlayback.add(play([REVERSED_SNAP, REVERSED_BELL]));
+    },
   };
 }

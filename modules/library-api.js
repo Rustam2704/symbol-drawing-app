@@ -1,16 +1,42 @@
+export function isServerAbsent(error) {
+  return error?.name === "ServerAbsentError";
+}
+
+function serverAbsentError(cause) {
+  const error = new Error("The drawing app's server does not answer. Start it again and repeat.", { cause });
+  error.name = "ServerAbsentError";
+  return error;
+}
+
 export function createLibraryApi({ createUrl, fetchImpl = fetch }) {
   async function requestJson(url, options, fallbackMessage) {
-    const response = await fetchImpl(url, options);
+    let response;
+    try {
+      response = await fetchImpl(url, options);
+    } catch (error) {
+      if (error?.name === "AbortError") throw error;
+      throw serverAbsentError(error);
+    }
     let payload;
     try {
       payload = await response.json();
-    } catch {
-      payload = null;
+    } catch (error) {
+      if (error?.name === "AbortError") throw error;
+      // The program's own server always answers in this form, errors included.
+      throw serverAbsentError(error);
     }
     if (!response.ok || payload?.ok === false) {
       throw new Error(payload?.error || `${fallbackMessage} (${response.status})`);
     }
     return payload;
+  }
+
+  async function readFile(url) {
+    const response = await fetchImpl(url);
+    if (!response.ok) {
+      throw new Error(`File loading failed (${response.status})`);
+    }
+    return response;
   }
 
   return {
@@ -22,40 +48,32 @@ export function createLibraryApi({ createUrl, fetchImpl = fetch }) {
       );
     },
 
-    async listImages(folder, { signal } = {}) {
+    async listImages(folder, { signal, fromLink = false } = {}) {
       return requestJson(
-        createUrl("/api/images", { dir: folder }),
+        createUrl("/api/images", { dir: folder, from: fromLink ? "link" : "" }),
         { cache: "no-store", signal },
-        "API unavailable",
+        "The folder could not be read",
       );
     },
 
-    async cropImage({ folder, name, dataUrl }) {
+    async cropImage({ folder, name, version, dataUrl }) {
       return requestJson(
         "/api/crop-image",
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ folder, name, dataUrl }),
+          body: JSON.stringify({ folder, name, version, dataUrl }),
         },
         "Crop failed",
       );
     },
 
     async readBuffer(url) {
-      const response = await fetchImpl(url);
-      if (!response.ok) {
-        throw new Error(`File loading failed (${response.status})`);
-      }
-      return response.arrayBuffer();
+      return (await readFile(url)).arrayBuffer();
     },
 
-    async readDefaultDirectory({ signal } = {}) {
-      const response = await fetchImpl("/images/", { cache: "no-store", signal });
-      if (!response.ok) {
-        throw new Error(`Folder listing unavailable (${response.status})`);
-      }
-      return response.text();
+    async readText(url) {
+      return (await readFile(url)).text();
     },
   };
 }

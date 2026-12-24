@@ -4,53 +4,77 @@ const characterView = document.querySelector("#character");
 const handwritingElement = $(".handwriting");
 const candidateOutput = document.querySelector("#candidateOutput");
 const strokeOrder = document.querySelector("#strokeOrder");
+const orderPane = document.querySelector("#orderPane");
 const metadataBody = document.querySelector("#metadataBody");
+const characterMessage = document.querySelector("#characterMessage");
+const decompositionPanel = document.querySelector("#decompositionPanel");
 const decompositionBody = document.querySelector("#decompositionBody");
 const setSelect = document.querySelector("#setSelect");
 const studyCharacters = document.querySelector("#studyCharacters");
 
+const characterAddress = "#/codepoint/";
 const strokes = [];
 let handwriting;
 let matcher;
-let animation = null;
 let animationFrame = 0;
+let routeNumber = 0;
+let shownRow = null;
 let sets = [];
 
 function getZoom() {
   const xZoom = search.clientWidth / wrapper.offsetWidth;
   const yZoom = search.clientHeight / wrapper.offsetHeight;
-  return Math.min(xZoom, yZoom, 1);
+  return Math.min(xZoom, yZoom);
 }
 
 function updateWrapperZoom() {
+  if (search.hidden) return;
   const zoom = getZoom();
   wrapper.style.transform = `scale(${zoom}) translate(-50%, -50%)`;
   wrapper.style.webkitTransform = wrapper.style.transform;
 }
 
-function candidateLink(character) {
+function updateLayout() {
+  const vertical = window.innerWidth < window.innerHeight;
+  characterView.classList.toggle("short", window.innerWidth <= 480);
+  characterView.classList.toggle("vertical", vertical);
+  characterView.classList.toggle("horizontal", !vertical);
+  if (vertical) characterView.prepend(orderPane);
+  else characterView.append(orderPane);
+  metadataBody.querySelectorAll(".control-label").forEach(formatLabel);
+}
+
+function addressOf(character) {
+  return `${characterAddress}${character.codePointAt(0)}`;
+}
+
+function characterLink(character, className) {
   const link = document.createElement("a");
-  link.className = "candidate";
-  link.href = `#/codepoint/${character.charCodeAt(0)}`;
+  link.className = className;
+  link.href = addressOf(character);
   link.textContent = character;
   return link;
 }
 
 function refreshCandidates() {
-  const candidates = matcher ? matcher.match(strokes, 8) : [];
-  candidateOutput.replaceChildren(...candidates.map(candidateLink));
+  const candidates = matcher.match(strokes, 8);
+  candidateOutput.replaceChildren(...candidates.map((character) => characterLink(character, "candidate")));
+}
+
+function clearPad() {
+  strokes.length = 0;
+  handwriting.clear();
+  if (matcher) refreshCandidates();
 }
 
 function addStroke(stroke) {
   strokes.push(stroke);
-  refreshCandidates();
+  if (matcher) refreshCandidates();
 }
 
 function showSearch() {
-  location.hash = "";
   search.hidden = false;
   characterView.hidden = true;
-  updateWrapperZoom();
 }
 
 function svgElement(name, attributes = {}) {
@@ -88,13 +112,41 @@ function renderStrokeFrame(row, step) {
 
 function animateCharacter(row) {
   cancelAnimationFrame(animationFrame);
-  animation = new makemeahanzi.Animation({ delay: 0.3, speed: 0.02 }, row.strokes, row.medians);
-  const advance = () => {
-    const step = animation.step();
+  const animation = new makemeahanzi.Animation({ delay: 0.3, speed: 0.02 }, row.strokes, row.medians);
+  let last = null;
+  const advance = (now) => {
+    // A hidden tab gets no frames: the pause is not a part of the animation.
+    const elapsed = last === null ? 0 : Math.min(now - last, 100);
+    last = now;
+    const step = animation.step(elapsed * 60 / 1000);
     renderStrokeFrame(row, step);
     if (!step.complete) animationFrame = requestAnimationFrame(advance);
   };
-  advance();
+  animationFrame = requestAnimationFrame(advance);
+}
+
+function lowerFirst(text) {
+  return text.charAt(0).toLowerCase() + text.slice(1);
+}
+
+function etymologyText(etymology) {
+  const { type, hint, semantic, phonetic } = etymology;
+  if (type === "ideographic" || type === "pictographic") {
+    return hint ? `${type} - ${lowerFirst(hint)}` : type;
+  }
+  const meaning = `${semantic || "?"}${hint ? ` (${lowerFirst(hint)})` : ""}`;
+  return `${type} - ${meaning} provides the meaning while ${phonetic || "?"} provides the pronunciation.`;
+}
+
+function linkCharacters(text) {
+  return Array.from(text, (character) => (
+    /\p{Script=Han}/u.test(character) ? characterLink(character, "link") : character
+  ));
+}
+
+function formatLabel(heading) {
+  const { label } = heading.dataset;
+  heading.textContent = characterView.classList.contains("short") ? `${label.slice(0, 3)}:` : label;
 }
 
 function metadataField(label, value) {
@@ -102,12 +154,23 @@ function metadataField(label, value) {
   field.className = "field";
   const heading = document.createElement("label");
   heading.className = "control-label";
-  heading.textContent = label;
+  heading.dataset.label = label;
+  formatLabel(heading);
   const body = document.createElement("div");
   body.className = "value";
-  body.textContent = value || "";
+  body.append(...linkCharacters(value || ""));
   field.append(heading, body);
   return field;
+}
+
+// A dependency is stored as "pinyin - definition". A missing pinyin is empty
+// there, a missing definition is the word "undefined".
+function dependencyText(dependency) {
+  const separator = dependency.indexOf(" - ");
+  const pinyin = dependency.slice(0, separator);
+  const definition = dependency.slice(separator + 3);
+  const known = [pinyin, definition === "undefined" ? "" : definition].filter(Boolean);
+  return known.join(" - ") || "(unknown)";
 }
 
 function renderDecomposition(node, dependencies) {
@@ -119,71 +182,127 @@ function renderDecomposition(node, dependencies) {
   value.className = "value";
   value.textContent = node.value;
   header.append(value, " -");
-  const text = document.createElement(node.type === "character" && dependencies[node.value] ? "a" : "div");
-  text.className = node.type === "character" && dependencies[node.value] ? "text link" : "text";
-  text.textContent = node.type === "compound"
-    ? (makemeahanzi.Decomposition.ids_data[node.value]?.label || "Compound")
-    : (dependencies[node.value] || "(unknown)");
-  if (text.tagName === "A") text.href = `#/codepoint/${node.value.charCodeAt(0)}`;
+  const dependency = node.type === "character" ? dependencies[node.value] : undefined;
+  const text = document.createElement(dependency ? "a" : "div");
+  text.className = dependency ? "text link" : "text";
+  if (node.type === "compound") {
+    text.textContent = lowerFirst(makemeahanzi.Decomposition.ids_data[node.value]?.label || "Compound");
+  } else {
+    text.textContent = dependency ? dependencyText(dependency) : "(unknown)";
+  }
+  if (dependency) text.href = addressOf(node.value);
   block.append(header, text);
   for (const child of node.children || []) block.append(renderDecomposition(child, dependencies));
   return block;
 }
 
 async function lookupCharacter(character) {
-  const part = Math.floor(character.charCodeAt(0) / 256);
-  const response = await fetch(`/references/makemeahanzi-demo/public/characters/part-${part}.txt`);
-  if (!response.ok) throw new Error(`Character data ${response.status}`);
-  return (await response.json()).find((row) => row.character === character);
+  const path = `/references/makemeahanzi-demo/public/characters/part-${character.codePointAt(0) >> 8}.txt`;
+  const response = await fetch(path);
+  if (response.status === 404) {
+    throw new Error(`Make Me a Hanzi does not have this character, or its data is not installed (${path} was not found).`);
+  }
+  if (!response.ok) throw new Error(`the server answered ${response.status} for ${path}.`);
+  const row = (await response.json()).find((item) => item.character === character);
+  if (!row) throw new Error("Make Me a Hanzi does not have this character.");
+  return row;
 }
 
-async function showCharacter(character) {
-  const row = await lookupCharacter(character);
-  if (!row) return;
-  search.hidden = true;
-  characterView.hidden = false;
+function fillCharacterView(character, metadata, decomposition, message) {
   document.querySelector("#metadataCharacter").textContent = character;
   document.querySelector("#decompositionCharacter").textContent = character;
-  metadataBody.replaceChildren(
+  metadataBody.replaceChildren(...metadata);
+  decompositionBody.replaceChildren(...decomposition);
+  strokeOrder.replaceChildren();
+  characterMessage.textContent = message;
+  characterMessage.hidden = !message;
+  decompositionPanel.hidden = Boolean(message);
+  orderPane.hidden = Boolean(message);
+}
+
+function renderCharacter(row) {
+  const metadata = [
     metadataField("Definition:", row.definition),
     metadataField("Pinyin:", row.pinyin.join(", ")),
-    metadataField("Radical:", row.radical)
-  );
+    metadataField("Radical:", row.radical),
+  ];
+  if (row.etymology) metadata.push(metadataField("Formation:", etymologyText(row.etymology)));
   const tree = makemeahanzi.Decomposition.convertDecompositionToTree(row.decomposition);
-  decompositionBody.replaceChildren(renderDecomposition(tree, row.dependencies || {}));
+  fillCharacterView(row.character, metadata, [renderDecomposition(tree, row.dependencies || {})], "");
+  shownRow = row;
   animateCharacter(row);
 }
 
-async function route() {
-  if (!location.hash.startsWith("#/codepoint/")) {
+async function showCharacter(character) {
+  const number = routeNumber;
+  search.hidden = true;
+  characterView.hidden = false;
+  fillCharacterView(character, [], [], "");
+  try {
+    const row = await lookupCharacter(character);
+    if (number === routeNumber) renderCharacter(row);
+  } catch (error) {
+    console.error(error);
+    if (number === routeNumber) fillCharacterView(character, [], [], `No data for ${character}: ${error.message}`);
+  }
+}
+
+// The address is the only record of what is open. Every change of it leaves the
+// view before: its animation, its strokes and an answer still on the way.
+function route() {
+  routeNumber += 1;
+  shownRow = null;
+  cancelAnimationFrame(animationFrame);
+  clearPad();
+  if (!location.hash.startsWith(characterAddress)) {
     showSearch();
     return;
   }
-  const codepoint = Number.parseInt(location.hash.split("/").pop(), 10);
-  await showCharacter(String.fromCharCode(codepoint));
+  const codepoint = Number(location.hash.slice(characterAddress.length));
+  if (Number.isInteger(codepoint) && codepoint > 0 && codepoint <= 0x10ffff) {
+    showCharacter(String.fromCodePoint(codepoint));
+  } else {
+    search.hidden = true;
+    characterView.hidden = false;
+    fillCharacterView("?", [], [], "This address does not name a character.");
+  }
 }
 
-document.querySelector(".clear.button").addEventListener("click", () => {
-  strokes.length = 0;
-  handwriting.clear();
-  refreshCandidates();
-});
+// The address stays the same when the open character is chosen again.
+function replayCharacter() {
+  if (shownRow) animateCharacter(shownRow);
+  else route();
+}
+
+document.querySelector(".clear.button").addEventListener("click", clearPad);
 document.querySelector(".undo.button").addEventListener("click", () => {
-  strokes.pop();
+  if (handwriting.strokeCount === 0) return;
+  // A stroke that is still being drawn is on the pad, but not yet in the list.
   handwriting.undo();
-  refreshCandidates();
+  strokes.length = handwriting.strokeCount;
+  if (matcher) refreshCandidates();
 });
 document.querySelector("#searchLink").addEventListener("click", (event) => {
   event.preventDefault();
-  showSearch();
+  if (location.hash.startsWith(characterAddress)) location.hash = "";
 });
-window.addEventListener("hashchange", () => route().catch(console.error));
-window.addEventListener("resize", updateWrapperZoom);
+document.addEventListener("click", (event) => {
+  const link = event.target.closest(`a[href^="${characterAddress}"]`);
+  if (link && link.hash === location.hash) replayCharacter();
+});
+window.addEventListener("hashchange", route);
+window.addEventListener("resize", updateLayout);
 
 async function loadSets() {
-  const response = await fetch("/api/symbol-sets", { cache: "no-store" });
-  const payload = await response.json();
-  sets = payload.sets || [];
+  try {
+    const response = await fetch("/api/symbol-sets", { cache: "no-store" });
+    if (!response.ok) throw new Error(`the server answered ${response.status}.`);
+    sets = (await response.json()).sets || [];
+  } catch (error) {
+    console.error(error);
+    studyCharacters.textContent = `The sets could not be loaded: ${error.message}`;
+    return;
+  }
   for (const set of sets) setSelect.add(new Option(`${set.name} · ${set.characters.length}`, set.name));
   const requested = new URLSearchParams(location.search).get("set");
   if (requested && sets.some((set) => set.name === requested)) setSelect.value = requested;
@@ -196,20 +315,40 @@ function renderSet() {
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = character;
-    button.addEventListener("click", () => { location.hash = `#/codepoint/${character.charCodeAt(0)}`; });
+    button.addEventListener("click", () => {
+      const address = addressOf(character);
+      if (location.hash === address) replayCharacter();
+      else location.hash = address;
+    });
     return button;
   }));
 }
 setSelect.addEventListener("change", renderSet);
 
-const zoom = getZoom();
-handwriting = new makemeahanzi.Handwriting(handwritingElement, addStroke, zoom);
-updateWrapperZoom();
+// ?character= only says what to open first. It moves into the address of the
+// character, or a reload would come back to it from any other one.
+function takeInitialCharacter() {
+  const url = new URL(location.href);
+  const initial = url.searchParams.get("character");
+  if (initial === null) return;
+  url.searchParams.delete("character");
+  if (initial && !url.hash.startsWith(characterAddress)) url.hash = addressOf(initial);
+  history.replaceState(history.state, "", url);
+}
+
+handwriting = new makemeahanzi.Handwriting(handwritingElement, addStroke);
+new ResizeObserver(updateWrapperZoom).observe(search);
 makemeahanzi.mediansPromise.then((medians) => {
   matcher = new makemeahanzi.Matcher(medians);
   refreshCandidates();
-}).catch(console.error);
-await loadSets();
-const initial = new URLSearchParams(location.search).get("character");
-if (initial) location.hash = `#/codepoint/${initial.charCodeAt(0)}`;
-await route();
+}).catch((error) => {
+  console.error(error);
+  const message = document.createElement("p");
+  message.id = "candidateMessage";
+  message.textContent = "The data for recognition could not be loaded.";
+  candidateOutput.replaceChildren(message);
+});
+takeInitialCharacter();
+updateLayout();
+route();
+loadSets();

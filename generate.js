@@ -20,6 +20,8 @@ const openLearnLink = document.querySelector("#openLearnLink");
 let previewUrl = "";
 let paddleOcr = null;
 let generatedFolder = "";
+// The text as the program last wrote it; anything else in the field is the user's own work.
+let lastRecognizedText = "";
 
 function chineseCharacters(text) {
   return [...new Set(Array.from(text).filter((character) => /\p{Script=Han}/u.test(character)))];
@@ -37,6 +39,23 @@ function showError(error) {
 function clearError() {
   errorText.hidden = true;
   errorText.textContent = "";
+}
+
+async function postJson(url, body) {
+  let response;
+  let payload;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    payload = await response.json();
+  } catch (error) {
+    throw new Error("Сервер приложения не отвечает. Запустите его и повторите.", { cause: error });
+  }
+  if (!response.ok || !payload.ok) throw new Error(payload.error || `Ошибка сервера (${response.status}).`);
+  return payload;
 }
 
 function updateSummary() {
@@ -75,7 +94,7 @@ async function getPaddleOcr() {
     worker: true,
     ortOptions: {
       backend: "wasm",
-      wasmPaths: "/node_modules/onnxruntime-web/dist/",
+      wasmPaths: "/vendor/paddleocr/ort/",
       numThreads: 1,
       simd: true,
     },
@@ -85,8 +104,13 @@ async function getPaddleOcr() {
 
 async function enhancedImage(file) {
   const bitmap = await createImageBitmap(file);
+  // Small print is enlarged; a photo from a phone is large already and would not fit in memory.
   const minimumWidth = 1600;
-  const scale = Math.max(2, minimumWidth / bitmap.width);
+  const maximumSide = 4000;
+  const scale = Math.min(
+    Math.max(2, minimumWidth / bitmap.width),
+    maximumSide / Math.max(bitmap.width, bitmap.height),
+  );
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(bitmap.width * scale);
   canvas.height = Math.round(bitmap.height * scale);
@@ -103,11 +127,12 @@ function resultText(result) {
   return result.items.map((item) => item.text.trim()).filter(Boolean).join("\n");
 }
 
+// Characters read with confidence speak for a reading, guesses speak against it.
 function resultQuality(result) {
-  const text = resultText(result);
-  const hanCount = Array.from(text).filter((character) => /\p{Script=Han}/u.test(character)).length;
-  const confidence = result.items.reduce((sum, item) => sum + item.score, 0);
-  return hanCount * 10 + confidence;
+  return result.items.reduce((sum, item) => {
+    const hanCount = Array.from(item.text).filter((character) => /\p{Script=Han}/u.test(character)).length;
+    return sum + hanCount * (item.score - 0.5);
+  }, 0);
 }
 
 recognizeButton.addEventListener("click", async () => {
@@ -130,9 +155,26 @@ recognizeButton.addEventListener("click", async () => {
     const result = results.reduce((best, candidate) =>
       resultQuality(candidate) > resultQuality(best) ? candidate : best
     );
-    recognizedText.value = resultText(result);
+    if (photoInput.files?.[0] !== file) {
+      setStatus("Фото сменилось");
+      showError("Пока шло распознавание, вы выбрали другую фотографию. Нажмите Recognize ещё раз.");
+      return;
+    }
+    const text = resultText(result);
+    if (!chineseCharacters(text).length) {
+      setStatus("Иероглифы не найдены");
+      showError("На фотографии не найдены китайские иероглифы. Текст в поле не изменён.");
+      return;
+    }
+    const isEdited = recognizedText.value.trim() && recognizedText.value !== lastRecognizedText;
+    if (isEdited && !window.confirm("В поле есть ваш текст. Заменить его распознанным?")) {
+      setStatus("Текст не изменён");
+      return;
+    }
+    recognizedText.value = text;
+    lastRecognizedText = text;
     updateSummary();
-    setStatus(`Найдено: ${chineseCharacters(recognizedText.value).length}`);
+    setStatus(`Найдено: ${chineseCharacters(text).length}`);
   } catch (error) {
     showError(error);
     setStatus("Ошибка OCR");
@@ -164,15 +206,15 @@ generateButton.addEventListener("click", async () => {
   clearError();
   const fonts = Array.from(document.querySelectorAll('input[name="font"]:checked'), (input) => input.value);
   generateButton.disabled = true;
+  // The former set must not look like the result of this attempt.
+  resultPanel.hidden = true;
   setStatus("Создание папки…");
   try {
-    const response = await fetch("/api/generate-symbol-set", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: setNameInput.value, text: recognizedText.value, fonts }),
+    const payload = await postJson("/api/generate-symbol-set", {
+      name: setNameInput.value,
+      text: recognizedText.value,
+      fonts,
     });
-    const payload = await response.json();
-    if (!response.ok || !payload.ok) throw new Error(payload.error || "Не удалось создать папку.");
     generatedFolder = payload.folder;
     resultPath.textContent = generatedFolder;
     openDrawLink.href = `/?folder=${encodeURIComponent(generatedFolder)}`;
@@ -182,6 +224,11 @@ generateButton.addEventListener("click", async () => {
     resultPanel.hidden = false;
     resultPanel.scrollIntoView({ behavior: "smooth", block: "start" });
     setStatus(`${payload.manifest.characters.length} символов`);
+    const missing = Object.entries(payload.manifest.missing).filter(([, characters]) => characters.length);
+    if (missing.length) {
+      const fontLabel = (font) => document.querySelector(`input[name="font"][value="${font}"]`).parentElement.textContent.trim();
+      showError(`Нет картинок: ${missing.map(([font, characters]) => `${fontLabel(font)}: ${characters.join(" ")}`).join("; ")}.`);
+    }
   } catch (error) {
     showError(error);
     setStatus("Ошибка генерации");
@@ -192,18 +239,12 @@ generateButton.addEventListener("click", async () => {
 
 openFolderButton.addEventListener("click", async () => {
   if (!generatedFolder) return;
-  const response = await fetch("/api/open-study-folder", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ folder: generatedFolder }),
-  });
-  const payload = await response.json();
-  if (!response.ok || !payload.ok) showError(payload.error || "Не удалось открыть папку.");
-});
-
-window.addEventListener("beforeunload", () => {
-  if (previewUrl) URL.revokeObjectURL(previewUrl);
-  paddleOcr?.dispose();
+  clearError();
+  try {
+    await postJson("/api/open-study-folder", { folder: generatedFolder });
+  } catch (error) {
+    showError(error);
+  }
 });
 
 updateSummary();

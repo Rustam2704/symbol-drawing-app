@@ -1,31 +1,91 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" translate="no">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Symbol Practice Pad</title>
     <link rel="icon" href="./favicon.svg?v=2" type="image/svg+xml" />
-    <link rel="stylesheet" href="./styles.css?v=35" />
+    <script>
+      // Sets the stored theme before the first paint; the keys and rules are those of modules/app-settings.js.
+      (() => {
+        const themes = ["current", "dark", "violet", "sunset"];
+        const properties = {
+          paper: "--paper",
+          panel: "--panel",
+          ink: "--ink",
+          line: "--line",
+          accent: "--accent",
+          accentStrong: "--accent-strong",
+          danger: "--danger",
+        };
+        const root = document.documentElement;
+        let theme = null;
+        let personal = null;
+        try {
+          theme = localStorage.getItem("symbolPracticeTheme");
+          if (theme === "personal") personal = JSON.parse(localStorage.getItem("symbolPracticePersonalTheme"));
+        } catch {
+          // Forbidden storage or a damaged value: the defaults below apply.
+        }
+        if (theme !== "personal") {
+          root.dataset.theme = themes.includes(theme) ? theme : "dark";
+          return;
+        }
+        const colors = Object.keys(properties).map((key) => String(personal?.palette?.[key] || "").toLowerCase());
+        if (!themes.includes(personal?.baseTheme) || !colors.every((color) => /^#[0-9a-f]{6}$/.test(color))) {
+          root.dataset.theme = "current";
+          return;
+        }
+        root.dataset.theme = personal.baseTheme;
+        Object.values(properties).forEach((property, index) => root.style.setProperty(property, colors[index]));
+      })();
+    </script>
+    <link rel="stylesheet" href="./styles.css?v=36" />
   </head>
   <body>
     <main class="app-shell">
       <aside class="left-rail" aria-label="Drawing actions">
-        <button class="tool-button clear-button" id="clearButton" type="button" title="Delete" aria-label="Clear drawing">
-          <canvas class="gauntlet-animation" id="gauntletAnimation" width="80" height="80" aria-hidden="true"></canvas>
-        </button>
-        <button class="tool-button undo-button" id="undoButton" type="button" title="Backspace" aria-label="Undo last stroke" disabled>
-          <canvas class="gauntlet-animation" id="timeGauntletAnimation" width="80" height="80" aria-hidden="true"></canvas>
-        </button>
-        <div class="color-palette" aria-label="Brush colors">
-          <button class="color-swatch active" id="colorSwatch0" type="button" data-color-index="0" aria-label="Use recent color 1"></button>
-          <button class="color-swatch" id="colorSwatch1" type="button" data-color-index="1" aria-label="Use recent color 2"></button>
-          <button class="color-swatch" id="colorSwatch2" type="button" data-color-index="2" aria-label="Use recent color 3"></button>
-          <button class="color-swatch color-picker-button" id="colorPickerButton" type="button" aria-label="Choose color">
-            <svg aria-hidden="true" viewBox="0 0 24 24">
-              <path d="M12 5v14" />
-              <path d="M5 12h14" />
-            </svg>
+        <div class="rail-content">
+          <button class="tool-button clear-button" id="clearButton" type="button" title="Delete" aria-label="Clear drawing">
+            <canvas class="gauntlet-animation" id="gauntletAnimation" width="80" height="80" aria-hidden="true"></canvas>
           </button>
+          <button class="tool-button undo-button" id="undoButton" type="button" title="Backspace" aria-label="Undo last stroke" disabled>
+            <canvas class="gauntlet-animation" id="timeGauntletAnimation" width="80" height="80" aria-hidden="true"></canvas>
+          </button>
+          <div class="color-palette" aria-label="Brush colors">
+            <button class="color-swatch active" id="colorSwatch0" type="button" data-color-index="0" aria-label="Use recent color 1"></button>
+            <button class="color-swatch" id="colorSwatch1" type="button" data-color-index="1" aria-label="Use recent color 2"></button>
+            <button class="color-swatch" id="colorSwatch2" type="button" data-color-index="2" aria-label="Use recent color 3"></button>
+            <button class="color-swatch color-picker-button" id="colorPickerButton" type="button" aria-label="Choose color">
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M12 5v14" />
+                <path d="M5 12h14" />
+              </svg>
+            </button>
+          </div>
+          <div class="personal-theme-colors" role="group" aria-label="Personal theme colors">
+            <button type="button" data-theme-color="paper" aria-label="Change canvas color" title="Canvas"></button>
+            <button type="button" data-theme-color="panel" aria-label="Change panel color" title="Panels"></button>
+            <button type="button" data-theme-color="ink" aria-label="Change text color" title="Text"></button>
+            <button type="button" data-theme-color="line" aria-label="Change border color" title="Borders"></button>
+            <button type="button" data-theme-color="accent" aria-label="Change accent color" title="Accent"></button>
+            <button type="button" data-theme-color="accentStrong" aria-label="Change strong accent color" title="Strong accent"></button>
+            <button type="button" data-theme-color="danger" aria-label="Change secondary accent color" title="Secondary accent"></button>
+          </div>
+          <div class="theme-switcher" role="group" aria-label="Color theme">
+            <button class="theme-button theme-button-personal" id="personalThemeButton" type="button" aria-label="Personal theme" aria-pressed="false" title="Personal theme"><span></span><span></span><span></span><span></span></button>
+            <button class="theme-button theme-button-current" id="currentThemeButton" type="button" aria-label="Light theme" aria-pressed="false" title="Light theme"><span></span><span></span><span></span><span></span></button>
+            <button class="theme-button theme-button-dark active" id="darkThemeButton" type="button" aria-label="Dark theme" aria-pressed="true" title="Dark theme"><span></span><span></span><span></span><span></span></button>
+            <button class="theme-button theme-button-violet" id="violetThemeButton" type="button" aria-label="Violet night theme" aria-pressed="false" title="Violet night theme"><span></span><span></span><span></span><span></span></button>
+            <button class="theme-button theme-button-sunset" id="sunsetThemeButton" type="button" aria-label="Forest sunset theme" aria-pressed="false" title="Forest sunset theme"><span></span><span></span><span></span><span></span></button>
+          </div>
+          <button class="swap-menu-button" id="swapMenuButton" type="button" aria-pressed="false">Swap Menu</button>
+          <nav class="drawing-page-nav" aria-label="Site navigation">
+            <a href="/generate">Generate Symbols</a>
+            <a href="/learn">Learn</a>
+          </nav>
+        </div>
+        <div class="color-picker-anchor">
           <div class="color-picker-panel" id="colorPickerPanel" role="dialog" aria-label="Brush color palette" hidden>
             <div class="color-picker-field" id="colorPickerField" aria-label="Color saturation and brightness">
               <span class="color-picker-field-thumb" id="colorPickerFieldThumb" aria-hidden="true"></span>
@@ -38,27 +98,6 @@
             <p>Click outside to apply</p>
           </div>
         </div>
-        <div class="personal-theme-colors" role="group" aria-label="Personal theme colors">
-          <button type="button" data-theme-color="paper" aria-label="Change canvas color" title="Canvas"></button>
-          <button type="button" data-theme-color="panel" aria-label="Change panel color" title="Panels"></button>
-          <button type="button" data-theme-color="ink" aria-label="Change text color" title="Text"></button>
-          <button type="button" data-theme-color="line" aria-label="Change border color" title="Borders"></button>
-          <button type="button" data-theme-color="accent" aria-label="Change accent color" title="Accent"></button>
-          <button type="button" data-theme-color="accentStrong" aria-label="Change strong accent color" title="Strong accent"></button>
-          <button type="button" data-theme-color="danger" aria-label="Change secondary accent color" title="Secondary accent"></button>
-        </div>
-        <div class="theme-switcher" role="group" aria-label="Color theme">
-          <button class="theme-button theme-button-personal" id="personalThemeButton" type="button" aria-label="Personal theme" aria-pressed="false" title="Personal theme"><span></span><span></span><span></span><span></span></button>
-          <button class="theme-button theme-button-current" id="currentThemeButton" type="button" aria-label="Current theme" aria-pressed="false" title="Current theme"><span></span><span></span><span></span><span></span></button>
-          <button class="theme-button theme-button-dark active" id="darkThemeButton" type="button" aria-label="Dark theme" aria-pressed="true" title="Dark theme"><span></span><span></span><span></span><span></span></button>
-          <button class="theme-button theme-button-violet" id="violetThemeButton" type="button" aria-label="Violet night theme" aria-pressed="false" title="Violet night theme"><span></span><span></span><span></span><span></span></button>
-          <button class="theme-button theme-button-sunset" id="sunsetThemeButton" type="button" aria-label="Forest sunset theme" aria-pressed="false" title="Forest sunset theme"><span></span><span></span><span></span><span></span></button>
-        </div>
-        <button class="swap-menu-button" id="swapMenuButton" type="button" aria-pressed="false">Swap Menu</button>
-        <nav class="drawing-page-nav" aria-label="Site navigation">
-          <a href="/generate">Generate Symbols</a>
-          <a href="/learn">Learn</a>
-        </nav>
       </aside>
 
       <section class="workspace" aria-label="Practice canvas">
@@ -123,6 +162,8 @@
         </div>
 
         <button class="file-picker" id="chooseFileButton" type="button">Choose image or PDF</button>
+        <button class="file-picker" id="chooseBrowserFilesButton" type="button" hidden>Choose image or PDF</button>
+        <p class="app-notice" id="appNotice" role="status" hidden></p>
 
         <section class="library-panel" aria-label="Image library">
           <div class="library-header">
@@ -175,6 +216,6 @@
     </dialog>
 
     <script src="./vendor/pdf.min.js"></script>
-    <script type="module" src="./app.js?v=layout-independent-undo"></script>
+    <script type="module" src="./app.js?v=20261224"></script>
   </body>
 </html>

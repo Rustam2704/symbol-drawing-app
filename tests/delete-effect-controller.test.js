@@ -4,8 +4,9 @@ import test from "node:test";
 import { createDeleteEffectController } from "../modules/delete-effect-controller.js";
 import { DELETE_VIDEO_FORWARD_FRAMES } from "../modules/delete-trajectory-renderer.js";
 
-function createHarness() {
+function createHarness({ status = "ready" } = {}) {
   let frameCallback;
+  let frameRequests = 0;
   let currentNode = { id: 1, strokes: [] };
   let strokes = [];
   let strokeDraws = 0;
@@ -18,22 +19,21 @@ function createHarness() {
       draws.push(commands.map((command) => ({ ...command })));
       return true;
     },
-    getStatus() { return "ready"; },
+    getStatus() { return status; },
     removeEffect(id) { buffers.delete(id); },
     setEffectParticles(id, particles) { buffers.set(id, particles); },
   };
-  const cloneStrokes = (value) => value.map((stroke) => ({
-    ...stroke,
-    points: stroke.points.map((point) => ({ ...point })),
-  }));
   const controller = createDeleteEffectController({
     cancelFrame() {},
-    cloneStrokes,
     drawStrokes() { strokeDraws += 1; },
     getCurrentHistoryNode: () => currentNode,
     onFinish() { finishCalls += 1; },
     renderer,
-    requestFrame(callback) { frameCallback = callback; return 1; },
+    requestFrame(callback) {
+      frameCallback = callback;
+      frameRequests += 1;
+      return frameRequests;
+    },
     setStrokes(value) { strokes = value; },
   });
   return {
@@ -41,10 +41,12 @@ function createHarness() {
     controller,
     draws,
     get frameCallback() { return frameCallback; },
+    get frameRequests() { return frameRequests; },
     get finishCalls() { return finishCalls; },
     get strokeDraws() { return strokeDraws; },
     get strokes() { return strokes; },
     set currentNode(node) { currentNode = node; },
+    set status(value) { status = value; },
   };
 }
 
@@ -66,7 +68,7 @@ test("reverse playback uses every second recorded frame", () => {
   harness.frameCallback(17);
   assert.equal(harness.draws.at(-1)[0].frame, 1);
 
-  assert.equal(harness.controller.undo(deleteNode, targetNode, false), true);
+  assert.equal(harness.controller.undo(deleteNode, targetNode), true);
   harness.frameCallback(34);
   harness.frameCallback(51);
   assert.equal(harness.draws.at(-2)[0].frame, 0);
@@ -104,7 +106,7 @@ test("Delete during Undo reverses the existing effect without rebuilding particl
   harness.controller.start(originalDelete, sourceParticles);
   harness.frameCallback(0);
   harness.frameCallback(100);
-  harness.controller.undo(originalDelete, targetNode, false);
+  harness.controller.undo(originalDelete, targetNode);
   harness.frameCallback(117);
   harness.frameCallback(134);
   const reverseFrame = harness.draws.at(-1)[0].frame;
@@ -122,24 +124,55 @@ test("Delete during Undo reverses the existing effect without rebuilding particl
 });
 
 test("delete animation waits while its trajectory file is loading", () => {
-  let frameCallback;
-  const renderer = {
-    drawEffects() { throw new Error("must not draw before loading"); },
-    getStatus() { return "loading"; },
-    removeEffect() {},
-    setEffectParticles() {},
-  };
-  const controller = createDeleteEffectController({
-    cloneStrokes: (value) => value,
-    drawStrokes() {},
-    getCurrentHistoryNode: () => ({ id: 1 }),
-    renderer,
-    requestFrame(callback) { frameCallback = callback; return 1; },
-    setStrokes() {},
-  });
-  controller.start({ id: 2 }, particles());
-  frameCallback(100);
-  assert.equal(typeof frameCallback, "function");
+  const harness = createHarness({ status: "loading" });
+  harness.controller.start({ id: 2 }, particles());
+  assert.equal(harness.frameRequests, 1);
+  harness.frameCallback(100);
+  assert.equal(harness.frameRequests, 2);
+  harness.frameCallback(5_000);
+  assert.equal(harness.frameRequests, 3);
+  assert.deepEqual(harness.draws, []);
+
+  // The time spent on loading is not skipped in the animation.
+  harness.status = "ready";
+  harness.frameCallback(5_017);
+  assert.equal(harness.draws.at(-1)[0].frame, 1);
+});
+
+test("Undo before the trajectory file has loaded ends the effect at once", () => {
+  const harness = createHarness({ status: "loading" });
+  const deleteNode = { id: 2, kind: "delete" };
+  harness.controller.start(deleteNode, particles());
+  assert.equal(harness.controller.undo(deleteNode, { id: 1, strokes: [] }), false);
+  assert.equal(harness.controller.isActive(), false);
+  assert.equal(harness.buffers.size, 0);
+  assert.equal(harness.finishCalls, 1);
+});
+
+test("an interrupted reassembly gives the whole drawing back", () => {
+  const interruptions = [
+    (harness) => harness.controller.settleReassembly(),
+    (harness) => {
+      harness.status = "failed";
+      harness.frameCallback(17);
+    },
+  ];
+  for (const interrupt of interruptions) {
+    const harness = createHarness();
+    const deleteNode = { id: 2, kind: "delete" };
+    const targetNode = { id: 1, strokes: [{ points: [{ x: 5, y: 5 }] }] };
+    harness.currentNode = targetNode;
+    harness.controller.start(deleteNode, particles());
+    harness.controller.undo(deleteNode, targetNode);
+    assert.deepEqual(harness.strokes, []);
+
+    interrupt(harness);
+    assert.deepEqual(harness.strokes, targetNode.strokes);
+    // The next stroke is added to the drawing, not to the step in the history.
+    assert.notEqual(harness.strokes, targetNode.strokes);
+    assert.equal(harness.controller.isActive(), false);
+    assert.equal(harness.buffers.size, 0);
+  }
 });
 
 test("completed forward animation reaches the final stored frame", () => {

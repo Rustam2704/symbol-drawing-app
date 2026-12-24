@@ -48,7 +48,16 @@ function normalizePersonalTheme(value) {
   return baseTheme && palette ? { baseTheme, palette } : null;
 }
 
-export function createSettingsStore(storage = globalThis.localStorage) {
+function findBrowserStorage() {
+  try {
+    return globalThis.localStorage;
+  } catch {
+    // The browser forbids this page to keep data; it works without its preferences.
+    return null;
+  }
+}
+
+export function createSettingsStore(storage = findBrowserStorage()) {
   function read(key) {
     try {
       return storage?.getItem(key) ?? null;

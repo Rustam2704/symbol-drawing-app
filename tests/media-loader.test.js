@@ -37,3 +37,44 @@ test("media loader reads files and normalizes failures", async () => {
   await assert.rejects(loader.fromSource("bad"), /Could not load image/);
   await assert.rejects(loader.fromFile({ fail: true }), /Could not read image/);
 });
+
+function fakeSvg(attributes) {
+  return {
+    localName: "svg",
+    attributes: { ...attributes },
+    getAttribute(name) {
+      return this.attributes[name] ?? null;
+    },
+    setAttribute(name, value) {
+      this.attributes[name] = value;
+    },
+  };
+}
+
+function loadSvg(root) {
+  return createMediaLoader({
+    ImageClass: FakeImage,
+    DOMParserClass: class {
+      parseFromString() {
+        return { documentElement: root };
+      }
+    },
+    XMLSerializerClass: class {
+      serializeToString(node) {
+        return JSON.stringify(node.attributes);
+      }
+    },
+  }).fromSvgText("");
+}
+
+test("drawings in lines are rendered large, whatever size they name", async () => {
+  const withoutSize = fakeSvg({ viewBox: " 0 0 100 50 ", width: "100%" });
+  assert.match((await loadSvg(withoutSize)).source, /^data:image\/svg\+xml/);
+  assert.deepEqual(withoutSize.attributes, { viewBox: " 0 0 100 50 ", width: "1024", height: "512" });
+
+  const withoutViewBox = fakeSvg({ width: "2048", height: "1024" });
+  await loadSvg(withoutViewBox);
+  assert.deepEqual(withoutViewBox.attributes, { viewBox: "0 0 2048 1024", width: "2048", height: "1024" });
+
+  await assert.rejects(loadSvg({ localName: "parsererror" }), /Could not load image/);
+});

@@ -2,9 +2,9 @@ import json
 import os
 import re
 import shutil
+import time
 from pathlib import Path
-
-from PIL import Image, ImageDraw, ImageFont
+from uuid import uuid4
 
 
 ROOT = Path(__file__).resolve().parent
@@ -33,6 +33,7 @@ FONT_SOURCES = {
 }
 
 _indexes = {}
+_missing_glyphs = {}
 _windows_reserved = re.compile(r"[<>:\"/\\|?*\x00-\x1f]")
 
 
@@ -43,10 +44,12 @@ def is_chinese_character(character):
     return any(
         start <= codepoint <= end
         for start, end in (
+            (0x3005, 0x3005),  # 々, repeats the character before it
+            (0x3007, 0x3007),  # 〇, zero
             (0x3400, 0x4DBF),
             (0x4E00, 0x9FFF),
             (0xF900, 0xFAFF),
-            (0x20000, 0x2FA1F),
+            (0x20000, 0x323AF),
         )
     )
 
@@ -71,14 +74,26 @@ def safe_set_name(raw_name):
     return name
 
 
-def available_set_folder(raw_name):
-    base = safe_set_name(raw_name)
-    candidate = STUDY_SETS / base
-    revision = 2
-    while candidate.exists():
-        candidate = STUDY_SETS / f"{base}-{revision}"
+def publish_set_folder(building, base):
+    """Give the finished set its name; a set of the same name is never touched."""
+    revision = 1
+    while True:
+        name = base if revision == 1 else f"{base}-{revision}"
+        candidate = STUDY_SETS / name
         revision += 1
-    return candidate
+        if candidate.exists():
+            continue
+        manifest_path = building / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["name"] = name
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            os.rename(building, candidate)
+        except OSError:
+            if candidate.exists():
+                continue
+            raise
+        return candidate, manifest
 
 
 def _build_line_index(path):
@@ -115,6 +130,8 @@ def read_character_record(path, character):
 def get_hanzi(character):
     if not is_chinese_character(character):
         raise ValueError("Choose one Chinese character.")
+    if not GRAPHICS_FILE.is_file() or not DICTIONARY_FILE.is_file():
+        raise ValueError(f"The Make Me a Hanzi data is missing in {REFERENCES}.")
     graphics = read_character_record(GRAPHICS_FILE, character)
     if not graphics:
         raise ValueError("Stroke-order data is not available for this character.")
@@ -128,29 +145,68 @@ def get_hanzi(character):
     }
 
 
-def _hardlink_or_copy(source, destination):
-    destination.unlink(missing_ok=True)
-    try:
-        os.link(source, destination)
-        return "hardlink"
-    except OSError:
-        shutil.copy2(source, destination)
-        return "copy"
+def _add_missing_stroke_colours(svg):
+    """Make Me a Hanzi colours the first 20 strokes only; the later ones take the same colours again."""
+    colours = dict(re.findall(r"\.stroke(\d+) \{fill: (#[0-9a-fA-F]+);\}", svg))
+    used = set(re.findall(r'class="stroke(\d+)"', svg))
+    missing = sorted(used - colours.keys(), key=int)
+    if not colours or not missing:
+        return svg
+    rules = "".join(
+        f"        .stroke{number} {{fill: {colours[str((int(number) - 1) % len(colours) + 1)]};}}\n"
+        for number in missing
+    )
+    return svg.replace("</style>", f"{rules}    </style>", 1)
+
+
+def _copy_picture(source, destination, made_at):
+    # A copy, not a link: a picture edited in one set must stay as it was in the others.
+    if source.suffix.lower() == ".svg":
+        svg = source.read_text(encoding="utf-8")
+        destination.write_text(_add_missing_stroke_colours(svg), encoding="utf-8")
+    else:
+        shutil.copyfile(source, destination)
+    os.utime(destination, (made_at, made_at))
+
+
+def _glyph_mask(font, character):
+    mask = font.getmask(character)
+    return mask.size, bytes(mask)
+
+
+def _font_has_glyph(font_key, font, character):
+    """A font draws the same placeholder for everything it lacks; compare with that."""
+    if font_key not in _missing_glyphs:
+        # U+FFFF is not a character, so no font can have a drawing for it.
+        _missing_glyphs[font_key] = _glyph_mask(font, "\uffff")
+    size, pixels = _glyph_mask(font, character)
+    return any(pixels) and (size, pixels) != _missing_glyphs[font_key]
 
 
 def _render_font_png(font_key, character):
+    """Return the character's picture, or None when the font does not contain it."""
     source = FONT_SOURCES[font_key]
     font_path = source["path"]
     if not font_path.is_file():
-        raise ValueError(f"Font file is missing for {source['label']}.")
+        raise ValueError(f"The font file of {source['label']} is missing: {font_path}")
 
     cache_dir = SYMBOL_CACHE / font_key
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    output = cache_dir / f"U+{ord(character):05X}.png"
+    # "c" marks pictures centred by their ink; files without it are of the former layout.
+    output = cache_dir / f"U+{ord(character):05X}.c.png"
     if output.is_file():
         return output
 
+    from PIL import Image, ImageDraw, ImageFont
+
+    font = ImageFont.truetype(str(font_path), 390)
+    if not _font_has_glyph(font_key, font, character):
+        return None
+
     size = 512
+    glyph = Image.new("L", (size * 2, size * 2), 0)
+    ImageDraw.Draw(glyph).text((size // 2, size // 2), character, font=font, fill=255)
+    left, top, right, bottom = glyph.getbbox()
+
     image = Image.new("RGB", (size, size), "#fffdf8")
     draw = ImageDraw.Draw(image)
     grid = "#ddd7cd"
@@ -160,23 +216,25 @@ def _render_font_png(font_key, character):
     draw.line((22, 22, size - 22, size - 22), fill=grid, width=2)
     draw.line((size - 22, 22, 22, size - 22), fill=grid, width=2)
 
-    font = ImageFont.truetype(str(font_path), 390)
-    bounds = draw.textbbox((0, 0), character, font=font)
-    glyph_width = bounds[2] - bounds[0]
-    glyph_height = bounds[3] - bounds[1]
-    x = (size - glyph_width) / 2 - bounds[0]
-    y = (size - glyph_height) / 2 - bounds[1] - 6
-    draw.text((x, y), character, font=font, fill="#181715")
+    ink = glyph.crop((left, top, right, bottom))
+    corner = ((size - ink.width) // 2, (size - ink.height) // 2)
+    image.paste(Image.new("RGB", ink.size, "#181715"), corner, ink)
 
-    temporary = output.with_suffix(".tmp.png")
-    image.save(temporary, "PNG", optimize=True)
-    os.replace(temporary, output)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    temporary = output.with_name(f".{output.name}.{uuid4().hex}.tmp")
+    try:
+        image.save(temporary, "PNG", optimize=True)
+        os.replace(temporary, output)
+    finally:
+        temporary.unlink(missing_ok=True)
     return output
 
 
 def _source_for(font_key, character):
     source = FONT_SOURCES[font_key]
     if source["kind"] == "svg":
+        if not source["path"].is_dir():
+            raise ValueError(f"The pictures of {source['label']} are missing: {source['path']}")
         path = source["path"] / f"{ord(character)}-still.svg"
         return path if path.is_file() else None
     return _render_font_png(font_key, character)
@@ -190,22 +248,27 @@ def generate_study_set(name, raw_text, requested_fonts):
     if not fonts or any(font not in FONT_SOURCES for font in fonts):
         raise ValueError("Choose at least one available font.")
 
+    base = safe_set_name(name)
     STUDY_SETS.mkdir(parents=True, exist_ok=True)
-    set_folder = available_set_folder(name)
-    set_folder.mkdir()
+    # Built under a hidden name: a set interrupted half-way never appears among the others.
+    building = STUDY_SETS / f".building-{uuid4().hex}"
+    building.mkdir()
     manifest = {
-        "name": set_folder.name,
-        "sourceName": safe_set_name(name),
+        "name": base,
+        "sourceName": base,
+        "text": str(raw_text or ""),
         "characters": characters,
         "fonts": fonts,
         "files": {},
         "missing": {},
     }
-    link_modes = set()
+
+    # One date for the whole set: sorted by date it still follows the text.
+    made_at = int(time.time())
 
     try:
         for font_key in fonts:
-            font_folder = set_folder / font_key
+            font_folder = building / font_key
             font_folder.mkdir()
             entries = []
             missing = []
@@ -216,58 +279,68 @@ def generate_study_set(name, raw_text, requested_fonts):
                     continue
                 extension = source.suffix.lower()
                 filename = f"{index:03d}-{character}-U+{ord(character):05X}{extension}"
-                destination = font_folder / filename
-                link_modes.add(_hardlink_or_copy(source, destination))
+                _copy_picture(source, font_folder / filename, made_at)
                 entries.append({"character": character, "name": filename})
             manifest["files"][font_key] = entries
             manifest["missing"][font_key] = missing
 
-        manifest["storage"] = "hardlink" if link_modes == {"hardlink"} else "+".join(sorted(link_modes))
-        (set_folder / "manifest.json").write_text(
+        if not any(manifest["files"].values()):
+            raise ValueError("None of the chosen fonts contains these characters.")
+        (building / "manifest.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
         )
+        return publish_set_folder(building, base)
     except Exception:
-        shutil.rmtree(set_folder, ignore_errors=True)
+        shutil.rmtree(building, ignore_errors=True)
         raise
 
-    return set_folder, manifest
+
+def _symbol_picture_exists(folder, name):
+    path = folder / name
+    # A crop turns an SVG symbol into a PNG of the same name.
+    return bool(name) and (path.is_file() or path.with_suffix(".png").is_file())
+
+
+def _describe_set(manifest_path):
+    folder = manifest_path.parent
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    pictured = {
+        entry["character"]
+        for font, entries in manifest["files"].items()
+        for entry in entries
+        if _symbol_picture_exists(folder / font, entry["name"])
+    }
+    return {
+        # The folder's own name: a copied set keeps the manifest of the one it was copied from.
+        "name": folder.name,
+        "folder": str(folder.resolve()),
+        "characters": [character for character in manifest["characters"] if character in pictured],
+        "fonts": list(manifest.get("fonts", [])),
+    }
 
 
 def list_study_sets():
     if not STUDY_SETS.is_dir():
         return []
+    manifests = [
+        path for path in STUDY_SETS.glob("*/manifest.json") if not path.parent.name.startswith(".")
+    ]
     sets = []
-    for manifest_path in sorted(STUDY_SETS.glob("*/manifest.json"), key=lambda path: path.stat().st_mtime, reverse=True):
+    for manifest_path in sorted(manifests, key=lambda path: path.stat().st_mtime, reverse=True):
         try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            sets.append(_describe_set(manifest_path))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            # A manifest this program did not write; the other sets stay available.
             continue
-        present = []
-        for character in manifest.get("characters", []):
-            exists = any(
-                (manifest_path.parent / font / entry.get("name", "")).is_file()
-                for font, entries in manifest.get("files", {}).items()
-                for entry in entries
-                if entry.get("character") == character
-            )
-            if exists:
-                present.append(character)
-        sets.append(
-            {
-                "name": manifest.get("name", manifest_path.parent.name),
-                "folder": str(manifest_path.parent.resolve()),
-                "characters": present,
-                "fonts": manifest.get("fonts", []),
-            }
-        )
     return sets
 
 
 def resolve_study_set_folder(raw_folder):
-    folder = Path(str(raw_folder or "")).resolve()
-    root = STUDY_SETS.resolve()
-    if folder != root and root not in folder.parents:
+    # Compared as text first: merely looking at a foreign network path would contact its host.
+    root = os.path.abspath(STUDY_SETS)
+    folder = os.path.abspath(str(raw_folder or ""))
+    if not os.path.normcase(folder + os.sep).startswith(os.path.normcase(root + os.sep)):
         raise ValueError("Only generated study-set folders can be opened.")
-    if not folder.is_dir():
+    if not os.path.isdir(folder):
         raise ValueError("Study-set folder was not found.")
-    return folder
+    return Path(folder)

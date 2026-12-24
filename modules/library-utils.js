@@ -25,54 +25,21 @@ export function createApiUrl(path, params = {}, origin = window.location.origin)
   return `${url.pathname}${url.search}`;
 }
 
-export function getFolderFromSelectedFile(file) {
-  const rawPath = file?.path || file?.mozFullPath || "";
-  if (!rawPath || !/[\\/]/.test(rawPath)) {
-    return "";
-  }
-  return rawPath.replace(/[\\/][^\\/]*$/, "");
+export function isSameFile(first, second) {
+  return Boolean(first && second)
+    && first.source === second.source
+    && first.folder === second.folder
+    && first.name === second.name
+    && first.version === second.version
+    && first.mtime === second.mtime
+    && first.size === second.size;
 }
 
-export function getLibraryItemKey(item, defaultFolder = "") {
-  return `${item.folder || defaultFolder}\\${item.name}`;
-}
-
-export function createVersionedImageUrl(item, cropRevisions, defaultFolder = "") {
+// The address changes with the contents, so the browser never shows an earlier state of a file.
+export function createVersionedFileUrl(item) {
   if (item.source === "browser") return item.url;
-  const fileVersion = `${item.mtime || 0}-${item.size || 0}`;
-  const cropRevision = cropRevisions.get(getLibraryItemKey(item, defaultFolder)) || 0;
   const separator = item.url.includes("?") ? "&" : "?";
-  return `${item.url}${separator}v=${encodeURIComponent(`${fileVersion}-${cropRevision}`)}`;
-}
-
-export function findLibraryItemForFile(file, items) {
-  if (!file || file.name.toLowerCase().endsWith(".pdf")) return null;
-  return (
-    items.find(
-      (item) => item.type === "image" && item.name.toLowerCase() === file.name.toLowerCase(),
-    ) || null
-  );
-}
-
-export function parseDirectoryListing(
-  html,
-  { folder, createUrl, Parser = globalThis.DOMParser },
-) {
-  const parsed = new Parser().parseFromString(html, "text/html");
-  const allowed = /\.(png|jpe?g|webp|ico|avif|gif|svg|pdf)$/i;
-  return Array.from(parsed.querySelectorAll("a"))
-    .map((link) => decodeURIComponent(link.getAttribute("href") || ""))
-    .filter((href) => allowed.test(href))
-    .map((href) => {
-      const name = href.replace(/\/$/, "").split("/").pop();
-      return {
-        name,
-        folder,
-        url: createUrl("/api/file", { dir: folder, name }),
-        type: /\.pdf$/i.test(name) ? "pdf" : "image",
-        mtime: 0,
-      };
-    });
+  return `${item.url}${separator}v=${encodeURIComponent(item.version || `${item.mtime || 0}-${item.size || 0}`)}`;
 }
 
 export function sortLibraryItems(items, sortMode) {

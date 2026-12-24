@@ -4,66 +4,48 @@ import test from "node:test";
 import {
   canCropSourceItem,
   createApiUrl,
-  createVersionedImageUrl,
-  findLibraryItemForFile,
-  getFolderFromSelectedFile,
-  getLibraryItemKey,
-  parseDirectoryListing,
+  createVersionedFileUrl,
+  isSameFile,
   sortLibraryItems,
 } from "../modules/library-utils.js";
 
-test("createApiUrl encodes values and preserves numeric zero", () => {
+test("createApiUrl encodes values, preserves numeric zero and drops empty ones", () => {
   assert.equal(
-    createApiUrl("/api/file", { name: "你 好.png", page: 0 }, "http://localhost:5173"),
+    createApiUrl("/api/file", { name: "你 好.png", page: 0, from: "", dir: undefined }, "http://localhost:5173"),
     "/api/file?name=%E4%BD%A0+%E5%A5%BD.png&page=0",
   );
 });
 
-test("library item identity and cache versions include crop revisions", () => {
-  const item = { name: "symbol.png", folder: "images", url: "/api/file?name=symbol.png", mtime: 2, size: 3 };
-  const revisions = new Map([[getLibraryItemKey(item), 4]]);
-  assert.equal(getLibraryItemKey(item), "images\\symbol.png");
-  assert.equal(createVersionedImageUrl(item, revisions), "/api/file?name=symbol.png&v=2-3-4");
-  assert.equal(createVersionedImageUrl({ ...item, source: "browser", url: "blob:1" }, revisions), "blob:1");
+test("the address of a file changes with its contents", () => {
+  const item = { url: "/api/file?name=symbol.png", version: "1f-3-a", mtime: 2, size: 3 };
+  assert.equal(createVersionedFileUrl(item), "/api/file?name=symbol.png&v=1f-3-a");
+  assert.equal(createVersionedFileUrl({ ...item, version: "20-3-b" }), "/api/file?name=symbol.png&v=20-3-b");
+  assert.equal(createVersionedFileUrl({ url: "/images/symbol.png", mtime: 2, size: 3 }), "/images/symbol.png?v=2-3");
+  assert.equal(createVersionedFileUrl({ ...item, source: "browser", url: "blob:1" }), "blob:1");
 });
 
-test("library helpers match files and parse fallback listings", () => {
-  const items = [{ type: "image", name: "Symbol.PNG" }];
-  assert.equal(findLibraryItemForFile({ name: "symbol.png" }, items), items[0]);
-  assert.equal(findLibraryItemForFile({ name: "pages.pdf" }, items), null);
-
-  class Parser {
-    parseFromString() {
-      return {
-        querySelectorAll: () => ["symbol.png", "notes.txt", "pages.pdf"].map((href) => ({
-          getAttribute: () => href,
-        })),
-      };
-    }
+test("a file is the same only in one folder and with unchanged contents", () => {
+  const item = { source: "server", folder: "images", name: "symbol.png", version: "1f-3-a", mtime: 2, size: 3 };
+  assert.equal(isSameFile(item, { ...item }), true);
+  for (const change of [{ source: "browser" }, { folder: "other" }, { name: "b.png" }, { version: "20-3-b" }, { mtime: 4 }, { size: 5 }]) {
+    assert.equal(isSameFile(item, { ...item, ...change }), false);
   }
-  const parsed = parseDirectoryListing("", {
-    folder: "images",
-    createUrl: (path, params) => `${path}?name=${params.name}`,
-    Parser,
-  });
-  assert.deepEqual(parsed.map(({ name, type }) => ({ name, type })), [
-    { name: "symbol.png", type: "image" },
-    { name: "pages.pdf", type: "pdf" },
-  ]);
+  assert.equal(isSameFile(null, null), false);
 });
 
 test("library sorting is immutable and deterministic", () => {
   const items = [
     { name: "page10.png", mtime: 1 },
     { name: "page2.png", mtime: 2 },
+    { name: "page1.png", mtime: 1 },
   ];
-  assert.deepEqual(sortLibraryItems(items, "name").map((item) => item.name), ["page2.png", "page10.png"]);
-  assert.deepEqual(items.map((item) => item.name), ["page10.png", "page2.png"]);
-  assert.deepEqual(sortLibraryItems(items, "date").map((item) => item.name), ["page2.png", "page10.png"]);
+  assert.deepEqual(sortLibraryItems(items, "name").map((item) => item.name), ["page1.png", "page2.png", "page10.png"]);
+  assert.deepEqual(items.map((item) => item.name), ["page10.png", "page2.png", "page1.png"]);
+  assert.deepEqual(sortLibraryItems(items, "date").map((item) => item.name), ["page2.png", "page1.png", "page10.png"]);
 });
 
-test("file helpers accept crop images and extract Windows folders", () => {
+test("only pictures can be cropped", () => {
   assert.equal(canCropSourceItem({ type: "image", name: "symbol.webp" }), true);
   assert.equal(canCropSourceItem({ type: "pdf", name: "symbol.pdf" }), false);
-  assert.equal(getFolderFromSelectedFile({ path: "D:\\images\\symbol.png" }), "D:\\images");
+  assert.equal(canCropSourceItem(null), false);
 });

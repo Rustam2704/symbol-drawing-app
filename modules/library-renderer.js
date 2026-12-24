@@ -5,7 +5,8 @@ export function createLibraryRenderer({
   onSelectPdfPage,
   renderPdfThumbnail,
 }) {
-  function renderEmpty(message) {
+  function renderMessage(message) {
+    container.replaceChildren();
     const empty = document.createElement("div");
     empty.className = "library-empty";
     empty.textContent = message;
@@ -13,11 +14,11 @@ export function createLibraryRenderer({
   }
 
   function renderItems(items) {
-    container.innerHTML = "";
     if (!items.length) {
-      renderEmpty("No images found in the images folder.");
+      renderMessage("No images or PDFs found in this folder.");
       return;
     }
+    container.replaceChildren();
 
     const fragment = document.createDocumentFragment();
     for (const item of items) {
@@ -35,6 +36,7 @@ export function createLibraryRenderer({
       } else {
         const image = document.createElement("img");
         image.src = getItemUrl(item);
+        if (/\.svg$/i.test(item.name)) image.className = "is-line-drawing";
         image.alt = "";
         image.decoding = "async";
         image.loading = "lazy";
@@ -51,11 +53,7 @@ export function createLibraryRenderer({
   }
 
   function renderPdfPages(pages) {
-    container.innerHTML = "";
-    if (!pages.length) {
-      renderEmpty("No PDF pages found.");
-      return;
-    }
+    container.replaceChildren();
 
     const fragment = document.createDocumentFragment();
     const thumbnails = [];
@@ -81,5 +79,5 @@ export function createLibraryRenderer({
     thumbnails.forEach(([pageNumber, thumb]) => renderPdfThumbnail(pageNumber, thumb));
   }
 
-  return { renderItems, renderPdfPages };
+  return { renderItems, renderMessage, renderPdfPages };
 }

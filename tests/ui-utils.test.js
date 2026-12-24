@@ -12,6 +12,12 @@ test("range percentages are normalized and clamped", () => {
 test("colors are normalized", () => {
   assert.equal(normalizeColor("  #AABBCC "), "#aabbcc");
   assert.equal(normalizeColor(null), "");
+  assert.equal(normalizeColor("AABBCC"), "#aabbcc");
+});
+
+test("colors typed with Cyrillic letters are understood", () => {
+  assert.equal(normalizeColor("#\u0410\u0430\u0441\u043512"), "#aace12");
+  assert.equal(normalizeColor("\u0430\u0430\u0441\u043512"), "#aace12");
 });
 
 test("errors are normalized for user-facing reporting", () => {

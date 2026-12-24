@@ -7,29 +7,38 @@ const kOffset = 10;
 const kPositiveDecay = 16;
 const kNegativeDecay = 64;
 
+// One pointer owns the stroke from its press to its release. The pad captures
+// it, so the release is reported here wherever on the screen it happens, and
+// other fingers that touch the pad meanwhile have no say in the stroke.
 const createSketch = (element, handwriting) => {
-  let mousedown = false;
-  Sketch.create({
+  const canvas = Sketch.create({
     container: element[0],
     autoclear: false,
     fullscreen: false,
     width: element.width(),
     height: element.height(),
-    mousedown(e) {
-      mousedown = true;
-      handwriting._pushPoint([e.x, e.y]);
-    },
-    mouseup(e) {
-      mousedown = false;
-      handwriting._endStroke();
-    },
-    touchmove() {
-      if (mousedown && this.touches.length > 0) {
-        const touch = this.touches[0];
-        handwriting._maybePushPoint([touch.ox, touch.oy]);
-        handwriting._pushPoint([touch.x, touch.y]);
-      }
+  }).canvas;
+  // The page scales the pad with CSS, so its size on the screen is measured
+  // for every point and never remembered.
+  const getPoint = (e) => {
+    const bounds = canvas.getBoundingClientRect();
+    return [(e.clientX - bounds.left) * canvas.width / bounds.width,
+            (e.clientY - bounds.top) * canvas.height / bounds.height];
+  }
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || handwriting._pointer !== null) return;
+    canvas.setPointerCapture(e.pointerId);
+    handwriting._pointer = e.pointerId;
+    handwriting._pushPoint(getPoint(e));
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (e.pointerId === handwriting._pointer) {
+      handwriting._pushPoint(getPoint(e));
     }
+  });
+  // Follows a release as well as a cancelled pointer.
+  canvas.addEventListener('lostpointercapture', (e) => {
+    if (e.pointerId === handwriting._pointer) handwriting._endStroke();
   });
 }
 
@@ -62,9 +71,8 @@ const renderCross = (stage) => {
 // Methods for actually executing drawing commands.
 
 this.makemeahanzi.Handwriting = class Handwriting {
-  constructor(element, callback, zoom) {
+  constructor(element, callback) {
     this._callback = callback;
-    this._zoom = zoom;
 
     createSketch(element, this);
     this._container = new createjs.Container();
@@ -73,6 +81,9 @@ this.makemeahanzi.Handwriting = class Handwriting {
     renderCross(this._stage);
     this._stage.addChild(this._container);
     this._reset();
+  }
+  get strokeCount() {
+    return this._container.children.length;
   }
   clear() {
     this._container.removeAllChildren();
@@ -102,22 +113,17 @@ this.makemeahanzi.Handwriting = class Handwriting {
   }
   _endStroke() {
     if (this._shape) {
+      // The curve runs from midpoint to midpoint: close the last half step.
+      this._draw(this._midpoint, this._stroke[this._stroke.length - 1]);
       this._callback(this._stroke);
       this._shape.cache(0, 0, this._stage.canvas.width,
                         this._stage.canvas.height);
     }
     this._reset();
   }
-  _maybePushPoint(point) {
-    if (this._stroke.length === 0) {
-      this._pushPoint(point);
-    }
-  }
   _pushPoint(point) {
-    if (point[0] != null && point[1] != null) {
-      this._stroke.push(point.map((x) => Math.round(x / this._zoom)));
-      this._refresh();
-    }
+    this._stroke.push(point.map((x) => Math.round(x)));
+    this._refresh();
   }
   _refresh() {
     if (this._stroke.length < 2) {
@@ -137,6 +143,7 @@ this.makemeahanzi.Handwriting = class Handwriting {
   }
   _reset() {
     this._midpoint = null;
+    this._pointer = null;
     this._shape = null;
     this._stroke = [];
     this._width = kMaxWidth;

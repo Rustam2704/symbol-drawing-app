@@ -1,67 +1,96 @@
+// Squared grid lines, frames and paper shades are paler than the character itself.
+const INK_SHARE_OF_CONTRAST = 0.5;
+const MINIMUM_CONTRAST = 30;
+
+function findBackground(data) {
+  const counts = new Uint32Array(4096);
+  let transparent = 0;
+  for (let index = 0; index < data.length; index += 4) {
+    if (data[index + 3] < 16) transparent += 1;
+    else counts[((data[index] >> 4) << 8) | ((data[index + 1] >> 4) << 4) | (data[index + 2] >> 4)] += 1;
+  }
+  if (transparent > data.length / 8) return null;
+
+  const shade = counts.indexOf(counts.reduce((most, count) => Math.max(most, count), 0));
+  const sum = [0, 0, 0];
+  for (let index = 0; index < data.length; index += 4) {
+    if (data[index + 3] < 16) continue;
+    if ((((data[index] >> 4) << 8) | ((data[index + 1] >> 4) << 4) | (data[index + 2] >> 4)) !== shade) continue;
+    sum[0] += data[index];
+    sum[1] += data[index + 1];
+    sum[2] += data[index + 2];
+  }
+  return sum.map((channel) => channel / counts[shade]);
+}
+
+// How much every pixel differs from the background. Without a background colour (a drawing on
+// a transparent sheet) every visible pixel belongs to the character.
+function measureContrast(data, background) {
+  const contrast = new Uint16Array(data.length / 4);
+  for (let index = 0; index < data.length; index += 4) {
+    if (data[index + 3] < 16) continue;
+    contrast[index / 4] = background
+      ? Math.abs(data[index] - background[0])
+        + Math.abs(data[index + 1] - background[1])
+        + Math.abs(data[index + 2] - background[2])
+      : 765;
+  }
+  return contrast;
+}
+
+function findStrongContrast(contrast) {
+  const counts = new Uint32Array(766);
+  for (const value of contrast) counts[value] += 1;
+  // Even a small character on a large sheet covers this much; a few odd pixels do not count.
+  let remaining = contrast.length / 2000;
+  let value = counts.length - 1;
+  while (value > 0 && remaining > counts[value]) {
+    remaining -= counts[value];
+    value -= 1;
+  }
+  return value;
+}
+
 export function findAutoCropBox({ data, width, height, padding = 0 }) {
   if (!width || !height || data.length < width * height * 4) {
     return null;
   }
 
-  const samples = [
-    0,
-    (width - 1) * 4,
-    (height - 1) * width * 4,
-    ((height - 1) * width + width - 1) * 4,
-  ];
-  const transparentCorners = samples.filter((index) => data[index + 3] < 16).length >= 2;
-  const background = samples.reduce(
-    (acc, index) => {
-      acc.r += data[index];
-      acc.g += data[index + 1];
-      acc.b += data[index + 2];
-      return acc;
-    },
-    { r: 0, g: 0, b: 0 },
-  );
-  background.r /= samples.length;
-  background.g /= samples.length;
-  background.b /= samples.length;
+  const background = findBackground(data);
+  let contrast = measureContrast(data, background);
+  let strongContrast = findStrongContrast(contrast);
+  if (background && strongContrast < MINIMUM_CONTRAST && data.some((value, index) => index % 4 === 3 && value < 16)) {
+    // One colour on a transparent sheet: that colour is the drawing, however much it covers.
+    contrast = measureContrast(data, null);
+    strongContrast = findStrongContrast(contrast);
+  }
+  if (strongContrast < MINIMUM_CONTRAST) return null;
+  const inkContrast = strongContrast * INK_SHARE_OF_CONTRAST;
 
   let minX = width;
   let minY = height;
   let maxX = 0;
   let maxY = 0;
-  let found = false;
-
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
-      const index = (y * width + x) * 4;
-      const alpha = data[index + 3];
-      let isForeground = alpha >= 16;
-      if (!transparentCorners) {
-        if (alpha < 16) continue;
-        const distance =
-          Math.abs(data[index] - background.r) +
-          Math.abs(data[index + 1] - background.g) +
-          Math.abs(data[index + 2] - background.b);
-        isForeground = distance >= 72;
-      }
-      if (!isForeground) continue;
-      found = true;
+      if (contrast[y * width + x] < inkContrast) continue;
       minX = Math.min(minX, x);
       minY = Math.min(minY, y);
-      maxX = Math.max(maxX, x);
-      maxY = Math.max(maxY, y);
+      maxX = Math.max(maxX, x + 1);
+      maxY = Math.max(maxY, y + 1);
     }
   }
 
-  if (!found) return null;
-
-  const contentWidth = maxX - minX + 1;
-  const contentHeight = maxY - minY + 1;
-  const maxSide = Math.min(width + padding * 2, height + padding * 2);
-  const side = Math.min(Math.max(contentWidth, contentHeight) * 1.18, maxSide);
-  const centerX = (minX + maxX) / 2;
-  const centerY = (minY + maxY) / 2;
+  const longSide = Math.max(width, height) + padding * 2;
+  const side = Math.min(Math.max(maxX - minX, maxY - minY) * 1.18, longSide);
+  const place = (start, end, size) => {
+    const margin = (longSide - size) / 2;
+    const position = (start + end) / 2 - side / 2;
+    return Math.round(Math.min(Math.max(position, -margin), size + margin - side));
+  };
   return {
-    x: Math.round(Math.min(Math.max(centerX - side / 2, -padding), width + padding - side)),
-    y: Math.round(Math.min(Math.max(centerY - side / 2, -padding), height + padding - side)),
+    x: place(minX, maxX, width),
+    y: place(minY, maxY, height),
     width: Math.round(side),
     height: Math.round(side),
   };

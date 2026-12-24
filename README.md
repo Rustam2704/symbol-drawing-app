@@ -4,13 +4,12 @@ Local browser drawing pad for tracing images and PDF pages. The application runs
 
 ## Run
 
-```powershell
-python -m pip install -r requirements.txt
-npm install
-python server.py
-```
+Linux and macOS: `./start-app.sh`. Windows: `start-app.bat`. Then open <http://127.0.0.1:5173>.
 
-Open <http://127.0.0.1:5173>. On Windows, `start-app.bat` starts the same server.
+- Python 3 is enough for the pad and for Learn. Pillow (`python -m pip install -r requirements.txt`, on Arch `python-pillow`) is needed only to make font pictures on Generate Symbols.
+- On Linux the file dialog is the desktop's own (xdg-desktop-portal, through PyGObject); Windows and macOS use Tk. Tk is not needed on Linux.
+- Learn and Generate Symbols read `references/` (see below). A clone from GitHub contains only empty links there; the data has to be copied in.
+- `npm install` is not needed to run the application, only to rebuild the files in `vendor/`.
 
 ## Verify
 
@@ -23,21 +22,25 @@ The command runs the JavaScript unit tests and Python server tests. Browser-leve
 ## Architecture
 
 - `app.js` — application state, orchestration, drawing input, and top-level event wiring.
-- `modules/history.js` — bounded 20-action history with snapshot sharing.
+- `modules/history.js` — undo steps (the last 200); steps share the finished strokes, which never change.
+- `modules/stroke-layer.js` — finished strokes drawn once into their own layer, so that a new stroke does not redraw them.
+- `modules/session-store.js` — the drawing, pen colours, folder and open picture, kept across a reload and a closed tab.
 - `assets/delete-trajectories-1000x1000-1000-js-wave-shift-010s.dtv` stores all 61 ready frames for 1000 deterministic motions. `assets/delete-particle-map-1000x1000-1000-wave-shift-010s.dpm` stores one precomputed `uint16` for every pixel: lower 10 bits select the motion and upper 6 bits store the final wave/time-shift delay. The browser performs no randomization, noise, trajectory generation, or delay generation; it only compacts opaque pixels, decodes their stored values, selects the current recorded frame, and draws it.
 - `modules/crop-*`, `modules/auto-crop.js`, `modules/image-crop-service.js` — crop geometry, analysis, rendering, and encoding.
 - `modules/library-*`, `web/browser-files.js` — server/browser file access, sorting, request cancellation, and DOM rendering.
 - `modules/pdf-service.js`, `modules/media-loader.js` — image and PDF decoding.
 - `modules/audio-effects.js`, `modules/sprite-animation.js` — effect resources and animations.
-- `server.py` — HTTP routes and file-dialog integration.
-- `server_library.py` — validated filesystem and image-data helpers.
+- `server.py` — HTTP routes. Answers only the application's own pages (Host, Origin and Sec-Fetch-Site are checked), never files whose name begins with a dot.
+- `native_file_dialogs.py`, `portal_file_dialog.py` — the system's file dialog on Windows/macOS and on Linux.
+- `server_library.py` — validated filesystem and image-data helpers. A crop keeps the original under a free name in `crop-originals-signs-app`, keeps the file's date, and is refused when the file changed after it was opened.
 - `generate.html`, `generate.js` — local Chinese photo OCR with PaddleOCR.js PP-OCRv5, font selection, and study-set generation at `/generate`.
 - `vendor/paddleocr/` — locally bundled official PaddleOCR.js browser runtime, worker, ONNX models, and no-CDN model assets.
 - `learn.html`, `learn.js` — static browser adapter for the original Make Me a Hanzi `demo` interface: handwriting input, candidate matching, character metadata, decomposition, and stroke-order animation.
-- `symbol_library.py` — indexed Make Me a Hanzi lookup, font rendering, manifests, and hard-linked study-set storage.
+- `symbol_library.py` — indexed Make Me a Hanzi lookup, font rendering, manifests, and study sets.
+- `vendor/paddleocr/ort/` — ONNX Runtime 1.24.3, the version the bundled worker was built with. `vendor/jquery/`, `vendor/pdf-cmaps/`, `vendor/pdf-fonts/` — the files Learn and the PDF reader load.
 - `references/` — complete local clones of Make Me a Hanzi, KNMaiyuan, and Yozai Font. Make Me a Hanzi `demo` and `tool` branches are checked out as separate worktrees; the Yozai release TTF is stored under its clone in `fonts/`.
 - `symbol-libraries/` — ignored, on-demand canonical PNG cache for font glyphs.
-- `study-sets/` — ignored, generated user folders. Each selected font has its own subfolder; image files are NTFS hard links when supported.
+- `study-sets/` — ignored, generated user folders. Each selected font has its own subfolder; the pictures are copies, so that editing one set leaves the others alone.
 - `archive/tesseract-ocr-prototype/` — retained former Tesseract OCR runtime; it is not loaded by the application.
 - `tests/` — JavaScript and Python unit tests.
 - `archive/` — files retained for manual review but not used by the running app.

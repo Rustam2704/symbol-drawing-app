@@ -14,6 +14,8 @@ const selectors = {
   violetThemeButton: "#violetThemeButton",
   sunsetThemeButton: "#sunsetThemeButton",
   chooseFileButton: "#chooseFileButton",
+  chooseBrowserFilesButton: "#chooseBrowserFilesButton",
+  appNotice: "#appNotice",
   penSizeInput: "#penSize",
   penRangeControl: "#penRangeControl",
   penThumbPreview: "#penThumbPreview",

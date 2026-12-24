@@ -13,6 +13,8 @@
 
 * { box-sizing: border-box; }
 
+[hidden] { display: none !important; }
+
 html, body { min-height: 100%; margin: 0; }
 
 body {
@@ -166,12 +168,17 @@ button:disabled { cursor: wait; opacity: .55; }
 .character-button { width: 38px; height: 38px; border: 1px solid var(--line); border-radius: 6px; background: #fffdf8; cursor: pointer; font-size: 21px; }
 .character-button:hover, .character-button.active { color: white; border-color: var(--accent); background: var(--accent); }
 
+/* Below this width the two cards, the rail and a scrollbar do not fit side by side. */
+@media (max-width: 1015px) {
+  .generate-grid { grid-template-columns: 1fr; }
+}
+
 @media (max-width: 900px) {
   .symbols-shell { grid-template-columns: 1fr; padding: 10px; }
   .symbols-rail { position: static; flex-direction: row; flex-wrap: wrap; height: auto; }
   .rail-brand { width: 100%; margin-bottom: 0; }
   .rail-link { flex: 1; }
-  .generate-grid, .learn-layout { grid-template-columns: 1fr; }
+  .learn-layout { grid-template-columns: 1fr; }
   .font-options { grid-template-columns: 1fr; }
   .page-heading { align-items: start; flex-direction: column; }
 }

@@ -169,6 +169,19 @@ function assertExpectedAsset(asset, width, height, trajectoryCount) {
   }
 }
 
+// Stands in where the browser has no WebGL: a deletion then simply has no animation.
+export function createMissingDeleteRenderer() {
+  return {
+    clear() {},
+    drawEffects: () => false,
+    getStatus: () => "failed",
+    ready: Promise.resolve(null),
+    removeEffect() {},
+    resize: () => false,
+    setEffectParticles() {},
+  };
+}
+
 export function createDeleteTrajectoryRenderer({
   canvas,
   assetUrl,
@@ -182,56 +195,72 @@ export function createDeleteTrajectoryRenderer({
     alpha: true,
     antialias: false,
     depth: false,
-    premultipliedAlpha: false,
+    // The blending below leaves colours already multiplied by their opacity.
+    premultipliedAlpha: true,
   });
   if (!gl) throw new Error("WebGL is required for the delete animation");
   if (gl.getParameter(gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS) < 1) {
     throw new Error("Vertex textures are required for the delete animation");
   }
 
-  const program = createProgram(gl);
-  gl.useProgram(program);
-  gl.uniform2f(
-    gl.getUniformLocation(program, "u_resolution"),
-    logicalWidth,
-    logicalHeight,
-  );
-  gl.uniform1f(gl.getUniformLocation(program, "u_frame_count"), DELETE_TRAJECTORY_SAMPLE_FRAMES);
-  gl.uniform1f(gl.getUniformLocation(program, "u_trajectory_count"), trajectoryCount);
-  gl.uniform1f(gl.getUniformLocation(program, "u_delay_code_max"), DELETE_DELAY_CODE_MAX);
-  gl.uniform1f(gl.getUniformLocation(program, "u_wave_frame_count"), DELETE_WAVE_FRAME_COUNT);
-  gl.uniform1i(gl.getUniformLocation(program, "u_trajectories"), 0);
-  const frameUniform = gl.getUniformLocation(program, "u_frame");
-  const eraseUniform = gl.getUniformLocation(program, "u_erase");
-  const pointSizeUniform = gl.getUniformLocation(program, "u_point_size");
-  const positionAttribute = gl.getAttribLocation(program, "a_position");
-  const colorAttribute = gl.getAttribLocation(program, "a_color");
-  const particleDataAttribute = gl.getAttribLocation(program, "a_particle_data");
-  gl.enableVertexAttribArray(positionAttribute);
-  gl.enableVertexAttribArray(colorAttribute);
-  gl.enableVertexAttribArray(particleDataAttribute);
-
-  const trajectoryTexture = gl.createTexture();
-  gl.activeTexture(gl.TEXTURE0);
-  gl.bindTexture(gl.TEXTURE_2D, trajectoryTexture);
-  configureTexture(gl);
-  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-  gl.disable(gl.DEPTH_TEST);
-  gl.enable(gl.BLEND);
-  gl.blendFuncSeparate(
-    gl.SRC_ALPHA,
-    gl.ONE_MINUS_SRC_ALPHA,
-    gl.ONE,
-    gl.ONE_MINUS_SRC_ALPHA,
-  );
-
+  let program;
+  let frameUniform;
+  let eraseUniform;
+  let pointSizeUniform;
+  let positionAttribute;
+  let colorAttribute;
+  let particleDataAttribute;
+  let trajectoryTexture;
+  let pointSizeRange;
   let asset = null;
   let particleMap = null;
   let loadError = null;
+  let contextLost = false;
   const gpuEffects = new Map();
   let previousFrames = [];
-  const pointSizeRange = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE);
+
+  // Everything that lives in the graphics card: it is built at the start and again when the
+  // system took the card's memory away and gave it back.
+  function setUpGraphics() {
+    program = createProgram(gl);
+    gl.useProgram(program);
+    gl.uniform2f(
+      gl.getUniformLocation(program, "u_resolution"),
+      logicalWidth,
+      logicalHeight,
+    );
+    gl.uniform1f(gl.getUniformLocation(program, "u_frame_count"), DELETE_TRAJECTORY_SAMPLE_FRAMES);
+    gl.uniform1f(gl.getUniformLocation(program, "u_trajectory_count"), trajectoryCount);
+    gl.uniform1f(gl.getUniformLocation(program, "u_delay_code_max"), DELETE_DELAY_CODE_MAX);
+    gl.uniform1f(gl.getUniformLocation(program, "u_wave_frame_count"), DELETE_WAVE_FRAME_COUNT);
+    gl.uniform1i(gl.getUniformLocation(program, "u_trajectories"), 0);
+    frameUniform = gl.getUniformLocation(program, "u_frame");
+    eraseUniform = gl.getUniformLocation(program, "u_erase");
+    pointSizeUniform = gl.getUniformLocation(program, "u_point_size");
+    positionAttribute = gl.getAttribLocation(program, "a_position");
+    colorAttribute = gl.getAttribLocation(program, "a_color");
+    particleDataAttribute = gl.getAttribLocation(program, "a_particle_data");
+    gl.enableVertexAttribArray(positionAttribute);
+    gl.enableVertexAttribArray(colorAttribute);
+    gl.enableVertexAttribArray(particleDataAttribute);
+
+    trajectoryTexture = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, trajectoryTexture);
+    configureTexture(gl);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.disable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(
+      gl.SRC_ALPHA,
+      gl.ONE_MINUS_SRC_ALPHA,
+      gl.ONE,
+      gl.ONE_MINUS_SRC_ALPHA,
+    );
+    pointSizeRange = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE);
+    updatePointSize();
+  }
 
   function updatePointSize() {
     const logicalScale = Math.min(
@@ -246,7 +275,43 @@ export function createDeleteTrajectoryRenderer({
     gl.uniform1f(pointSizeUniform, pointSize);
   }
 
-  updatePointSize();
+  function uploadTrajectories() {
+    const packed = packDeleteTrajectoryTexture(asset, gl.getParameter(gl.MAX_TEXTURE_SIZE));
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, trajectoryTexture);
+    gl.uniform1f(gl.getUniformLocation(program, "u_texture_width"), packed.width);
+    gl.uniform1f(gl.getUniformLocation(program, "u_texture_height"), packed.height);
+    gl.uniform1f(
+      gl.getUniformLocation(program, "u_texture_rows_per_frame"),
+      packed.rowsPerFrame,
+    );
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGB,
+      packed.width,
+      packed.height,
+      0,
+      gl.RGB,
+      gl.UNSIGNED_BYTE,
+      packed.bytes,
+    );
+  }
+
+  setUpGraphics();
+
+  canvas.addEventListener("webglcontextlost", (event) => {
+    // Without this the browser never gives the card's memory back.
+    event.preventDefault();
+    contextLost = true;
+    gpuEffects.clear();
+    previousFrames = [];
+  });
+  canvas.addEventListener("webglcontextrestored", () => {
+    setUpGraphics();
+    if (asset) uploadTrajectories();
+    contextLost = false;
+  });
 
   const ready = Promise.all([
     loadDeleteTrajectoryFile(assetUrl, fetchImpl),
@@ -264,27 +329,7 @@ export function createDeleteTrajectoryRenderer({
       }
       asset = loadedAsset;
       particleMap = loadedMap;
-      const maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
-      const packed = packDeleteTrajectoryTexture(asset, maxTextureSize);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, trajectoryTexture);
-      gl.uniform1f(gl.getUniformLocation(program, "u_texture_width"), packed.width);
-      gl.uniform1f(gl.getUniformLocation(program, "u_texture_height"), packed.height);
-      gl.uniform1f(
-        gl.getUniformLocation(program, "u_texture_rows_per_frame"),
-        packed.rowsPerFrame,
-      );
-      gl.texImage2D(
-        gl.TEXTURE_2D,
-        0,
-        gl.RGB,
-        packed.width,
-        packed.height,
-        0,
-        gl.RGB,
-        gl.UNSIGNED_BYTE,
-        packed.bytes,
-      );
+      uploadTrajectories();
       for (const effect of gpuEffects.values()) uploadParticleData(effect);
       return loadedAsset;
     })
@@ -401,7 +446,7 @@ export function createDeleteTrajectoryRenderer({
   }
 
   function getStatus() {
-    if (loadError) return "failed";
+    if (loadError || contextLost) return "failed";
     return asset && particleMap ? "ready" : "loading";
   }
 

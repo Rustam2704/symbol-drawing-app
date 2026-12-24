@@ -41,21 +41,27 @@ export function makeRect(a, b) {
   };
 }
 
-export function previewRectToImageCrop(rect, preview) {
+export function previewRectToImageCrop(rect, preview, image) {
+  // Even on a picture of a few pixels the piece is at least one pixel, inside the picture.
+  const x = Math.min(Math.round((rect.x - preview.x) / preview.scale), image.width - 1);
+  const y = Math.min(Math.round((rect.y - preview.y) / preview.scale), image.height - 1);
   return {
-    x: Math.round((rect.x - preview.x) / preview.scale),
-    y: Math.round((rect.y - preview.y) / preview.scale),
-    width: Math.round(rect.width / preview.scale),
-    height: Math.round(rect.height / preview.scale),
+    x,
+    y,
+    width: Math.min(Math.max(1, Math.round(rect.width / preview.scale)), image.width - x),
+    height: Math.min(Math.max(1, Math.round(rect.height / preview.scale)), image.height - y),
   };
 }
 
 export function fitFileCropPreview(image, canvas, outerPadding, canvasPadding) {
+  // The piece is a square, so the space around the picture is one too: a long picture
+  // can then be taken whole.
+  const side = Math.max(image.width, image.height) + outerPadding * 2;
   const space = {
-    x: -outerPadding,
-    y: -outerPadding,
-    width: image.width + outerPadding * 2,
-    height: image.height + outerPadding * 2,
+    x: (image.width - side) / 2,
+    y: (image.height - side) / 2,
+    width: side,
+    height: side,
   };
   const preview = fitImagePreview(space, canvas, canvasPadding);
   return { ...preview, space };
@@ -84,6 +90,10 @@ export function previewSquareToImageCrop(rect, preview) {
   const y = Math.round((rect.y - preview.y) / preview.scale + preview.space.y);
   const side = Math.round(rect.width / preview.scale);
   return { x, y, width: side, height: side };
+}
+
+export function cropTouchesImage(crop, image) {
+  return crop.x < image.width && crop.y < image.height && crop.x + crop.width > 0 && crop.y + crop.height > 0;
 }
 
 export function imageSquareToPreviewRect(crop, preview) {

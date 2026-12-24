@@ -3,6 +3,10 @@ export function createRequestGate({ AbortControllerClass = globalThis.AbortContr
   let controller = null;
 
   return {
+    get generation() {
+      return generation;
+    },
+
     begin() {
       generation += 1;
       controller?.abort();

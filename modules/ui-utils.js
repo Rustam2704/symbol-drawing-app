@@ -6,8 +6,11 @@ export function calculateRangePercent({ min = 0, max = 100, value }) {
   return Math.max(0, Math.min(100, ((numericValue - numericMin) / (numericMax - numericMin)) * 100));
 }
 
+const CYRILLIC_HEX_LETTERS = { а: "a", с: "c", е: "e" };
+
 export function normalizeColor(color) {
-  return String(color || "").trim().toLowerCase();
+  const text = String(color || "").trim().toLowerCase().replace(/[асе]/g, (letter) => CYRILLIC_HEX_LETTERS[letter]);
+  return /^[0-9a-f]{6}$/.test(text) ? `#${text}` : text;
 }
 
 export function getErrorMessage(error, fallback = "Unexpected error.") {

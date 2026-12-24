@@ -1,9 +1,13 @@
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, urlparse
 import json
 import mimetypes
 import os
 import shutil
+import subprocess
+import sys
+from email.utils import formatdate
+from pathlib import Path
 
 from native_file_dialogs import select_image_folder, select_image_or_pdf
 
@@ -13,6 +17,9 @@ from server_library import (
     LIBRARY_EXTENSIONS,
     ROOT,
     decode_image_data_url,
+    file_url,
+    file_version,
+    list_library_items,
     make_item,
     resolve_folder,
     resolve_named_file,
@@ -29,19 +36,114 @@ from symbol_library import (
 )
 
 PORT = int(os.environ.get("PORT", "5173"))
+JSON_LIMIT = 30 * 1024 * 1024
+CROP_LIMIT = 256 * 1024 * 1024
+
+
+def open_in_file_manager(folder):
+    if sys.platform == "win32":
+        os.startfile(folder)
+        return
+    opener = "open" if sys.platform == "darwin" else "xdg-open"
+    if not shutil.which(opener):
+        raise RuntimeError(f"Open this folder by hand: {folder}")
+    subprocess.Popen(
+        [opener, str(folder)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
 
 
 class DrawingAppHandler(SimpleHTTPRequestHandler):
+    # Fixed here because Windows takes these types from its registry, where other programs
+    # change them; a module with a wrong type is refused by the browser.
+    extensions_map = {
+        **SimpleHTTPRequestHandler.extensions_map,
+        ".html": "text/html; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".js": "text/javascript; charset=utf-8",
+        ".mjs": "text/javascript; charset=utf-8",
+        ".json": "application/json; charset=utf-8",
+        ".txt": "text/plain; charset=utf-8",
+        ".svg": "image/svg+xml",
+        ".wasm": "application/wasm",
+    }
+
     def __init__(self, *args, **kwargs):
+        self.cache_control_sent = False
         super().__init__(*args, directory=str(ROOT), **kwargs)
 
+    def log_request(self, code="-", size="-"):
+        # One line per request says nothing to the user, and a console window that is held
+        # by a text selection would block every answer.
+        pass
+
+    def send_header(self, keyword, value):
+        if keyword.lower() == "cache-control":
+            self.cache_control_sent = True
+        super().send_header(keyword, value)
+
     def end_headers(self):
-        static_path = urlparse(self.path).path.lower()
-        if static_path.endswith((".html", ".css", ".js", ".mjs")):
+        if not self.cache_control_sent:
             self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Content-Type-Options", "nosniff")
         super().end_headers()
 
+    def is_own_request(self):
+        """True only for the pad's own pages: other sites in the same browser get no answer."""
+        host = (self.headers.get("Host") or "").lower()
+        own_hosts = {f"{name}:{self.server.server_port}" for name in ("127.0.0.1", "localhost")}
+        if host not in own_hosts:
+            return False
+        origin = self.headers.get("Origin")
+        if origin and origin.lower() not in {f"http://{name}" for name in own_hosts}:
+            return False
+        site = self.headers.get("Sec-Fetch-Site")
+        if site in {None, "same-origin", "none"}:
+            return True
+        # A link on another site may open a page, but not call the API behind it.
+        return (
+            self.command in {"GET", "HEAD"}
+            and self.headers.get("Sec-Fetch-Mode") == "navigate"
+            and not urlparse(self.path).path.startswith("/api/")
+        )
+
+    def send_head(self):
+        relative = urlparse(self.path).path
+        path = Path(self.translate_path(self.path))
+        try:
+            segments = path.relative_to(ROOT).parts
+        except ValueError:
+            segments = (".",)
+        if any(segment.startswith(".") for segment in segments):
+            # .git, .deploy and the like are not part of the site.
+            self.send_error(404)
+            return None
+        if path.is_dir() and relative != "/":
+            self.send_error(404)
+            return None
+        if path.is_dir():
+            path = path / "index.html"
+        if "If-Modified-Since" in self.headers and path.is_file():
+            # The base class answers "not modified" for every OLDER file as well, so a file
+            # that was put back to an earlier state would never reach the browser.
+            current = formatdate(int(path.stat().st_mtime), usegmt=True)
+            if self.headers["If-Modified-Since"] != current:
+                del self.headers["If-Modified-Since"]
+        return super().send_head()
+
+    def do_HEAD(self):
+        if not self.is_own_request():
+            self.send_error(403)
+            return
+        super().do_HEAD()
+
     def do_GET(self):
+        if not self.is_own_request():
+            self.send_error(403)
+            return
         parsed = urlparse(self.path)
         if parsed.path in {"/generate", "/generate/"}:
             self.send_page("generate.html")
@@ -83,6 +185,9 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
         super().do_GET()
 
     def do_POST(self):
+        if not self.is_own_request():
+            self.send_error(403)
+            return
         path = urlparse(self.path).path
         if path == "/api/crop-image":
             self.crop_image()
@@ -99,28 +204,20 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
         self.send_error(404)
 
     def send_images(self):
-        items = []
         try:
             query = parse_qs(urlparse(self.path).query)
-            folder = resolve_folder(query.get("dir", [""])[0])
-
-            iterator = folder.rglob("*") if (folder / "manifest.json").is_file() else folder.iterdir()
-            for path in sorted(iterator, key=lambda item: str(item).casefold()):
-                if not path.is_file() or path.suffix.lower() not in LIBRARY_EXTENSIONS:
-                    continue
-                items.append(make_item(path))
-            payload = {"folder": str(folder), "items": items}
+            raw_folder = query.get("dir", [""])[0]
+            # A folder named in the address of the page can come from anybody's link,
+            # so only the program's own study sets are accepted from there.
+            if query.get("from", [""])[0] == "link":
+                folder = resolve_study_set_folder(raw_folder)
+            else:
+                folder = resolve_folder(raw_folder)
+            payload = {"folder": str(folder), "items": list_library_items(folder)}
         except Exception as error:
-            self.send_json(400, {"items": [], "error": str(error)})
+            self.send_json(400, {"ok": False, "items": [], "error": str(error)})
             return
-
-        payload = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
+        self.send_json(200, payload)
 
     def send_page(self, name):
         page = (ROOT / name).resolve()
@@ -149,10 +246,7 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
             folder, manifest = generate_study_set(
                 payload.get("name"), payload.get("text"), payload.get("fonts")
             )
-            items = []
-            for child in folder.rglob("*"):
-                if child.is_file() and child.suffix.lower() in IMAGE_EXTENSIONS:
-                    items.append(make_item(child))
+            items = list_library_items(folder)
             self.send_json(
                 200,
                 {
@@ -168,60 +262,65 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
     def open_study_folder(self):
         try:
             folder = resolve_study_set_folder(self.read_json().get("folder"))
-            os.startfile(folder)
+            open_in_file_manager(folder)
             self.send_json(200, {"ok": True})
         except Exception as error:
             self.send_json(400, {"ok": False, "error": str(error)})
 
     def send_file(self):
+        query = parse_qs(urlparse(self.path).query)
         try:
-            query = parse_qs(urlparse(self.path).query)
             folder = resolve_folder(query.get("dir", [""])[0])
-            name = query.get("name", [""])[0]
-            file_path = resolve_named_file(folder, name)
-            mime_type = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
-            stat = file_path.stat()
-
-            self.send_response(200)
-            self.send_header("Content-Type", mime_type)
-            self.send_header("Cache-Control", "public, max-age=31536000")
-            self.send_header("Content-Length", str(stat.st_size))
-            self.end_headers()
-            with file_path.open("rb") as handle:
-                shutil.copyfileobj(handle, self.wfile)
+            file_path = resolve_named_file(folder, query.get("name", [""])[0])
+            if file_path.suffix.lower() not in LIBRARY_EXTENSIONS:
+                raise ValueError("Only pictures and PDF files are served.")
+            handle = file_path.open("rb")
         except Exception as error:
-            self.send_error(404, str(error))
+            self.send_json(404, {"ok": False, "error": str(error)})
+            return
+
+        with handle:
+            size = os.fstat(handle.fileno()).st_size
+            self.send_response(200)
+            self.send_header("Content-Type", mimetypes.guess_type(file_path.name)[0] or "application/octet-stream")
+            # The address of a listed file carries its version, so the answer can be kept.
+            versioned = bool(query.get("v", [""])[0])
+            self.send_header("Cache-Control", "private, max-age=31536000" if versioned else "no-cache")
+            # A picture opened on its own must not run scripts as a page of this server.
+            self.send_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'")
+            self.send_header("Content-Length", str(size))
+            self.end_headers()
+            try:
+                shutil.copyfileobj(handle, self.wfile)
+            except OSError:
+                # The headers are out: a second answer would become part of the picture.
+                self.close_connection = True
+
+    def dialog_options(self):
+        query = parse_qs(urlparse(self.path).query)
+        try:
+            # Only where the dialog opens: a folder that is gone must not prevent it.
+            initial_dir = resolve_folder(query.get("dir", [""])[0])
+        except (OSError, ValueError):
+            initial_dir = IMAGES_DIR.resolve()
+        x, y = (int(float(query.get(name, ["120"])[0])) for name in ("x", "y"))
+        return str(initial_dir), x, y
 
     def select_folder(self):
         try:
-            query = parse_qs(urlparse(self.path).query)
-            initial = query.get("dir", [""])[0]
-            initial_dir = str(resolve_folder(initial)) if initial else str(IMAGES_DIR.resolve())
-            dialog_x = int(float(query.get("x", ["120"])[0]))
-            dialog_y = int(float(query.get("y", ["120"])[0]))
-
-            selected = select_image_folder(initial_dir, dialog_x, dialog_y)
-
-            self.send_json(200, {"ok": True, "folder": selected})
+            selected = select_image_folder(*self.dialog_options())
+            self.send_json(200, {"ok": True, "folder": str(selected or "")})
         except Exception as error:
             self.send_json(400, {"ok": False, "error": str(error)})
 
     def select_file(self):
         try:
-            query = parse_qs(urlparse(self.path).query)
-            initial = query.get("dir", [""])[0]
-            initial_dir = str(resolve_folder(initial)) if initial else str(IMAGES_DIR.resolve())
-            dialog_x = int(float(query.get("x", ["120"])[0]))
-            dialog_y = int(float(query.get("y", ["120"])[0]))
-
-            selected = select_image_or_pdf(initial_dir, dialog_x, dialog_y)
-
+            selected = select_image_or_pdf(*self.dialog_options())
             if not selected:
                 self.send_json(200, {"ok": True, "item": None, "folder": ""})
                 return
 
             file_path = resolve_selected_library_file(selected)
-
             self.send_json(200, {"ok": True, "folder": str(file_path.parent), "item": make_item(file_path)})
         except Exception as error:
             self.send_json(400, {"ok": False, "error": str(error)})
@@ -235,16 +334,20 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def read_json(self):
+    def read_json(self, limit=JSON_LIMIT):
+        if self.headers.get_content_type() != "application/json":
+            raise ValueError("Only JSON requests are accepted.")
         length = int(self.headers.get("Content-Length") or "0")
-        if length <= 0 or length > 30 * 1024 * 1024:
-            raise ValueError("Invalid request size.")
+        if length <= 0:
+            raise ValueError("The request is empty.")
+        if length > limit:
+            raise ValueError(f"The request is larger than {limit // (1024 * 1024)} MB.")
 
         return json.loads(self.rfile.read(length).decode("utf-8"))
 
     def crop_image(self):
         try:
-            payload = self.read_json()
+            payload = self.read_json(CROP_LIMIT)
             folder = resolve_folder(str(payload.get("folder") or ""))
             name = str(payload.get("name") or "")
             data_url = str(payload.get("dataUrl") or "")
@@ -256,7 +359,11 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
             cropped_mime, cropped_bytes = decode_image_data_url(data_url)
 
             output_path, archived_path = save_cropped_image(
-                folder, image_path, cropped_mime, cropped_bytes
+                folder,
+                image_path,
+                cropped_mime,
+                cropped_bytes,
+                expected_version=str(payload.get("version") or ""),
             )
             stat = output_path.stat()
             self.send_json(
@@ -265,10 +372,14 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
                     "ok": True,
                     "folder": str(folder),
                     "name": output_path.name,
-                    "oldName": archived_path.name,
+                    "archivedPath": str(archived_path),
+                    "leftover": image_path.name
+                    if output_path != image_path and image_path.exists()
+                    else "",
                     "mtime": stat.st_mtime,
                     "size": stat.st_size,
-                    "url": f"/api/file?dir={quote(str(folder))}&name={quote(output_path.name)}",
+                    "version": file_version(output_path),
+                    "url": file_url(folder, output_path.name),
                 },
             )
         except Exception as error:
@@ -276,15 +387,27 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
 
 
 class DrawingAppServer(ThreadingHTTPServer):
-    allow_reuse_address = True
+    # On Windows this option lets two servers share one port, and either of them answers.
+    allow_reuse_address = os.name != "nt"
     daemon_threads = True
 
 
-if __name__ == "__main__":
+def main():
     os.chdir(ROOT)
-    with DrawingAppServer(("127.0.0.1", PORT), DrawingAppHandler) as server:
-        print(f"Drawing app server: http://127.0.0.1:{PORT}")
+    try:
+        server = DrawingAppServer(("127.0.0.1", PORT), DrawingAppHandler)
+    except OSError as error:
+        sys.exit(
+            f"Port {PORT} is not free ({error.strerror}). "
+            f"The drawing app is probably running already: http://127.0.0.1:{PORT}"
+        )
+    with server:
+        print(f"Drawing app server: http://127.0.0.1:{PORT}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             print("\nDrawing app server stopped.")
+
+
+if __name__ == "__main__":
+    main()

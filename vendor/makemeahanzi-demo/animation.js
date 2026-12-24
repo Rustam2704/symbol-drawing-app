@@ -39,8 +39,10 @@ this.makemeahanzi.Animation = class Animation {
     this._lengths = medians.map((x) => getMedianLength(x) + width);
     this._paths = medians.map(getMedianPath);
   }
-  step() {
-    this._completion += this._speed;
+  // The speed is given per frame of a 60 Hz screen; frames is the time that has
+  // passed since the last step, in such frames.
+  step(frames) {
+    this._completion += this._speed * frames;
     let completion = this._completion;
     let i = 0;
     const animations = [];

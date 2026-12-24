@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createLibraryApi } from "../modules/library-api.js";
+import { createLibraryApi, isServerAbsent } from "../modules/library-api.js";
 
 function response({ ok = true, status = 200, json, text = "", buffer = new ArrayBuffer(0) }) {
   return {
@@ -20,18 +20,31 @@ function response({ ok = true, status = 200, json, text = "", buffer = new Array
   };
 }
 
+function apiAnswering(answer) {
+  return createLibraryApi({
+    createUrl: (path) => path,
+    fetchImpl: async () => {
+      if (answer instanceof Error) throw answer;
+      return answer;
+    },
+  });
+}
+
 test("listImages delegates URL creation and returns JSON", async () => {
   const calls = [];
   const api = createLibraryApi({
-    createUrl: (path, params) => `${path}?dir=${params.dir}`,
+    createUrl: (path, params) => `${path}?dir=${params.dir}&from=${params.from}`,
     fetchImpl: async (...args) => {
       calls.push(args);
       return response({ json: { folder: "images", items: [] } });
     },
   });
   assert.deepEqual(await api.listImages("images"), { folder: "images", items: [] });
-  assert.equal(calls[0][0], "/api/images?dir=images");
+  assert.equal(calls[0][0], "/api/images?dir=images&from=");
   assert.deepEqual(calls[0][1], { cache: "no-store", signal: undefined });
+
+  await api.listImages("study-sets/test", { fromLink: true });
+  assert.equal(calls[1][0], "/api/images?dir=study-sets/test&from=link");
 });
 
 test("cropImage sends JSON and surfaces server errors", async () => {
@@ -43,10 +56,35 @@ test("cropImage sends JSON and surfaces server errors", async () => {
       return response({ ok: false, status: 400, json: { ok: false, error: "Bad crop" } });
     },
   });
-  await assert.rejects(
-    api.cropImage({ folder: "images", name: "a.png", dataUrl: "data:image/png;base64,AA==" }),
-    /Bad crop/,
-  );
+  const crop = { folder: "images", name: "a.png", version: "1f-3-a", dataUrl: "data:image/png;base64,AA==" };
+  await assert.rejects(api.cropImage(crop), (error) => {
+    assert.equal(error.message, "Bad crop");
+    assert.equal(isServerAbsent(error), false);
+    return true;
+  });
   assert.equal(request.url, "/api/crop-image");
-  assert.equal(JSON.parse(request.options.body).name, "a.png");
+  assert.deepEqual(JSON.parse(request.options.body), crop);
+});
+
+test("a server that does not answer is told from a refused request", async () => {
+  const answers = [new TypeError("fetch failed"), response({ status: 502, ok: false, json: new SyntaxError("<html>") })];
+  for (const answer of answers) {
+    await assert.rejects(apiAnswering(answer).listImages("images"), isServerAbsent);
+  }
+  await assert.rejects(
+    apiAnswering(response({ ok: false, status: 500, json: {} })).listImages("images"),
+    /The folder could not be read \(500\)/,
+  );
+});
+
+test("a cancelled request stays a cancelled request", async () => {
+  const cancelled = new DOMException("cancelled", "AbortError");
+  for (const answer of [cancelled, response({ json: cancelled })]) {
+    await assert.rejects(apiAnswering(answer).listImages("images"), { name: "AbortError" });
+  }
+});
+
+test("file contents are read, and a missing file is an error", async () => {
+  assert.equal(await apiAnswering(response({ text: "<svg/>" })).readText("/a.svg"), "<svg/>");
+  await assert.rejects(apiAnswering(response({ ok: false, status: 404 })).readBuffer("/a.pdf"), /File loading failed \(404\)/);
 });

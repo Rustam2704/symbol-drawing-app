@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" translate="no">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1" />
@@ -10,12 +10,26 @@
       #navbar { z-index: 20; }
       #navbar .app-links { float: left; margin-left: 18px; }
       #navbar .app-links a { color: white; display: inline-block; line-height: 60px; margin-right: 16px; }
-      #study-picker { background: #fff; bottom: 12px; box-shadow: 0 2px 10px #3458; max-width: calc(100% - 24px); padding: 8px; position: fixed; right: 12px; text-align: left; z-index: 10; }
-      #study-picker select { max-width: 210px; }
-      #studyCharacters { max-width: 360px; }
+      /* The panel takes no more than the room beside the two 512px panes. */
+      #study-picker { background: #fff; bottom: 12px; box-shadow: 0 2px 10px #3458; display: flex; flex-direction: column; max-height: calc(100% - 84px); max-width: min(376px, calc(50vw - 568px)); padding: 8px; position: fixed; right: 12px; text-align: left; z-index: 10; }
+      #study-picker label { flex: none; }
+      #study-picker select { max-width: min(210px, 100%); }
+      #studyCharacters { min-height: 0; overflow-y: auto; }
       #studyCharacters button { background: white; border: 1px solid #ccd; font-size: 24px; margin: 3px; }
-      #character[hidden], #search[hidden] { display: none; }
+      #character[hidden], #search[hidden], #character [hidden] { display: none; }
       .metadata .value a { margin: 0 1px; }
+      #characterMessage { margin: 12px 8px; }
+      #candidateMessage { line-height: 64px; margin: 0; text-align: center; }
+      /* Without room beside the content the panel gets its own place below it. */
+      @media (max-width: 1599px), (orientation: portrait) {
+        html, body { height: 100%; }
+        body { display: flex; flex-direction: column; }
+        #navbar { flex: none; margin: 0; position: relative; }
+        #search { flex: 1; min-height: 0; position: relative; top: 0; }
+        #character { flex: 1; margin-top: 0; min-height: 0; overflow-y: auto; }
+        #character.horizontal .pane { height: auto; }
+        #study-picker { align-self: flex-end; bottom: 0; flex: none; margin: 12px; max-height: 30%; max-width: calc(100% - 24px); position: relative; right: 0; }
+      }
     </style>
   </head>
   <body>
@@ -39,14 +53,17 @@
       <div class="pane">
         <div class="panel panel-primary metadata">
           <div class="panel-heading"><h3 class="panel-title">Metadata for <span id="metadataCharacter"></span></h3></div>
-          <div class="panel-body" id="metadataBody"></div>
+          <div class="panel-body">
+            <div id="metadataBody"></div>
+            <p id="characterMessage" role="alert" hidden></p>
+          </div>
         </div>
-        <div class="panel panel-primary metadata">
+        <div class="panel panel-primary metadata" id="decompositionPanel">
           <div class="panel-heading"><h3 class="panel-title">Decomposition for <span id="decompositionCharacter"></span></h3></div>
-          <div class="panel-body" id="decompositionBody"></div>
+          <div class="panel-body"><div id="decompositionBody"></div></div>
         </div>
       </div>
-      <div class="pane"><svg id="strokeOrder" viewBox="0 0 1024 1024" aria-label="Stroke order"></svg></div>
+      <div class="pane" id="orderPane"><svg id="strokeOrder" viewBox="0 0 1024 1024" aria-label="Stroke order"></svg></div>
     </div>
 
     <aside id="study-picker">
@@ -54,7 +71,7 @@
       <div id="studyCharacters"></div>
     </aside>
 
-    <script src="/node_modules/jquery/dist/jquery.min.js"></script>
+    <script src="/vendor/jquery/jquery.min.js"></script>
     <script src="/vendor/makemeahanzi-demo/easel.js"></script>
     <script src="/vendor/makemeahanzi-demo/sketch.js"></script>
     <script src="/vendor/makemeahanzi-demo/medians.js"></script>
@@ -62,6 +79,6 @@
     <script src="/vendor/makemeahanzi-demo/handwriting.js"></script>
     <script src="/vendor/makemeahanzi-demo/animation.js"></script>
     <script src="/vendor/makemeahanzi-demo/decomposition.js"></script>
-    <script type="module" src="/learn.js?v=2"></script>
+    <script type="module" src="/learn.js?v=3"></script>
   </body>
 </html>

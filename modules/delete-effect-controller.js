@@ -5,7 +5,6 @@ import {
 
 export function createDeleteEffectController({
   cancelFrame = globalThis.cancelAnimationFrame,
-  cloneStrokes,
   drawStrokes,
   getCurrentHistoryNode,
   onFinish = () => {},
@@ -54,11 +53,20 @@ export function createDeleteEffectController({
         effect.direction === "reverse" &&
         getCurrentHistoryNode().id === effect.targetHistoryId
       ) {
-        setStrokes(cloneStrokes(effect.restoreStrokes));
+        setStrokes([...effect.restoreStrokes]);
         drawStrokes();
       }
     }
 
+    if (effects.size === 0) {
+      cancelAnimation();
+      onFinish();
+    }
+  }
+
+  function discard(effect) {
+    effects.delete(effect.renderId);
+    renderer.removeEffect(effect.renderId);
     if (effects.size === 0) {
       cancelAnimation();
       onFinish();
@@ -72,7 +80,7 @@ export function createDeleteEffectController({
         effect.direction === "reverse" &&
         getCurrentHistoryNode().id === effect.targetHistoryId
       ) {
-        setStrokes(cloneStrokes(effect.restoreStrokes));
+        setStrokes([...effect.restoreStrokes]);
         drawStrokes();
       }
       renderer.removeEffect(effect.renderId);
@@ -97,6 +105,7 @@ export function createDeleteEffectController({
       return;
     }
 
+    let changed = false;
     for (const effect of effects.values()) {
       if (effect.lastTimestamp === null) effect.lastTimestamp = timestamp;
       const deltaSeconds = Math.min(0.05, Math.max(0, timestamp - effect.lastTimestamp) / 1000);
@@ -104,11 +113,18 @@ export function createDeleteEffectController({
       effect.frameAccumulator += deltaSeconds * DELETE_VIDEO_FPS;
       const recordedFrameSteps = Math.floor(effect.frameAccumulator);
       if (recordedFrameSteps === 0) continue;
+      changed = true;
       effect.frameAccumulator -= recordedFrameSteps;
       effect.frame += effect.direction === "reverse"
         ? -recordedFrameSteps * 2
         : recordedFrameSteps;
       effect.frame = Math.max(0, Math.min(DELETE_VIDEO_FORWARD_FRAMES - 1, effect.frame));
+    }
+
+    // On screens faster than the recording most screen frames have nothing new to show.
+    if (!changed) {
+      schedule();
+      return;
     }
 
     drawCurrent();
@@ -141,7 +157,7 @@ export function createDeleteEffectController({
   }
 
   function start(historyNode, particles) {
-    if (!particles?.count) return false;
+    if (!particles?.count || renderer.getStatus() === "failed") return false;
     historyNode.deleteEffect = { particles, effectType };
     makeEffect(historyNode, particles);
     drawCurrent();
@@ -188,10 +204,16 @@ export function createDeleteEffectController({
       return false;
     }
 
-    setStrokes([]);
     let effect = [...effects.values()].find((candidate) => (
       candidate.historyId === undoneNode.id && candidate.direction === "forward"
     ));
+    if (renderer.getStatus() !== "ready") {
+      // Nothing can be shown yet, so the drawing comes back at once.
+      if (effect) discard(effect);
+      return false;
+    }
+
+    setStrokes([]);
     if (!effect) {
       effect = makeEffect(
         undoneNode,
@@ -205,7 +227,7 @@ export function createDeleteEffectController({
     effect.frameAccumulator = 0;
     effect.lastTimestamp = null;
     effect.targetHistoryId = targetNode.id;
-    effect.restoreStrokes = cloneStrokes(targetNode.strokes);
+    effect.restoreStrokes = targetNode.strokes;
     drawCurrent();
     schedule();
     return true;

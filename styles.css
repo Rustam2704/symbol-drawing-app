@@ -18,6 +18,7 @@ html,
 body {
   height: 100%;
   margin: 0;
+  overscroll-behavior: none;
 }
 
 body {
@@ -38,6 +39,7 @@ input {
 .app-shell {
   display: grid;
   grid-template-columns: 128px minmax(0, 1fr) 260px;
+  grid-template-rows: minmax(0, 1fr);
   gap: 16px;
   height: 100%;
   padding: 16px;
@@ -74,14 +76,27 @@ input {
 .left-rail {
   position: relative;
   z-index: 2;
+  min-height: 0;
+  border-radius: 8px;
+}
+
+/* The rail scrolls in this inner box so that the color picker, which opens
+   beside the rail, is not clipped. */
+.rail-content {
   display: flex;
+  height: 100%;
   flex-direction: column;
   align-items: center;
   justify-content: flex-start;
   gap: 14px;
-  padding-top: 18px;
-  padding-bottom: 18px;
-  border-radius: 8px;
+  padding: 18px 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.rail-content > * {
+  flex-shrink: 0;
 }
 
 .drawing-page-nav {
@@ -207,7 +222,7 @@ input {
 .color-picker-button {
   color: var(--accent-strong);
   background:
-    linear-gradient(#fff, #fff) padding-box,
+    linear-gradient(var(--panel), var(--panel)) padding-box,
     conic-gradient(#d64c4c, #e1c84d, #42a85b, #3e9fcf, #7e55cc, #d64c4c) border-box;
 }
 
@@ -219,13 +234,30 @@ input {
   stroke-linecap: round;
 }
 
-.color-picker-panel {
+/* The spacer puts the panel level with the color swatches and gives way when
+   the rail is too low for that. */
+.color-picker-anchor {
+  --color-picker-top: 254px;
   position: absolute;
   z-index: 20;
   top: 0;
-  left: calc(100% + 14px);
+  bottom: 0;
+  left: calc(100% + 3px);
+  display: flex;
+  flex-direction: column;
+  pointer-events: none;
+}
+
+.color-picker-anchor::before {
+  flex: 0 1 var(--color-picker-top);
+  content: "";
+}
+
+.color-picker-panel {
   display: grid;
   width: 232px;
+  max-height: 100%;
+  flex-shrink: 0;
   gap: 12px;
   padding: 14px;
   border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
@@ -234,14 +266,16 @@ input {
   background: color-mix(in srgb, var(--panel) 94%, transparent);
   box-shadow: var(--shadow);
   backdrop-filter: blur(16px);
+  overflow-y: auto;
+  pointer-events: auto;
 }
 
 .color-picker-panel[hidden] {
   display: none;
 }
 
-.app-shell.menus-swapped .color-picker-panel {
-  right: calc(100% + 14px);
+.app-shell.menus-swapped .color-picker-anchor {
+  right: calc(100% + 3px);
   left: auto;
 }
 
@@ -357,15 +391,15 @@ input {
 
 .personal-theme-colors {
   display: grid;
-  grid-template-columns: repeat(7, 1fr);
-  gap: 3px;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
   width: 104px;
   margin-top: auto;
 }
 
 .personal-theme-colors button {
   width: 100%;
-  aspect-ratio: 1;
+  height: 28px;
   padding: 0;
   border: 1px solid color-mix(in srgb, var(--ink) 28%, transparent);
   border-radius: 5px;
@@ -376,7 +410,7 @@ input {
 .personal-theme-colors button:hover,
 .personal-theme-colors button.active {
   outline: 2px solid var(--accent-strong);
-  outline-offset: 2px;
+  outline-offset: 1px;
 }
 
 .personal-theme-colors + .theme-switcher {
@@ -512,8 +546,22 @@ input {
   text-align: center;
 }
 
-.file-picker:hover {
+.file-picker[hidden] {
+  display: none;
+}
+
+.file-picker:not(:disabled):hover {
+  /* Black or white, whichever is readable on the theme's strong accent. */
+  color: oklch(from var(--accent-strong) clamp(0, (0.6 - l) * 1000, 1) 0 0);
   background: var(--accent-strong);
+}
+
+.app-notice {
+  margin: 0;
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 
 .control-row {
@@ -537,10 +585,40 @@ input[type="range"] {
   accent-color: var(--accent);
 }
 
+/* Thumb and track as the browser draws them (Chromium here, Firefox below), so that the
+   preview, which stands in for them while adjusting, has the same size and place. */
 .pen-range-control {
+  --pen-thumb-size: 16px;
+  --pen-track-size: 8px;
+  --pen-track-fill: var(--accent);
+  --pen-track-color: oklch(from var(--accent) clamp(0.35, (0.65 - l) * 1000, 0.95) 0 0);
+  --pen-track-edge: #a0a0a0;
   position: relative;
   display: grid;
   align-items: center;
+}
+
+@supports selector(::-moz-range-thumb) {
+  .pen-range-control {
+    --pen-thumb-size: 20px;
+    --pen-track-size: 6px;
+    --pen-track-color: #e9e9ed;
+    --pen-track-edge: #8f8f9d;
+  }
+}
+
+:root[data-theme="dark"] .pen-range-control {
+  --pen-thumb-size: 22px;
+  --pen-track-size: 6px;
+  --pen-track-fill: var(--accent);
+  --pen-track-color: var(--accent-strong);
+  --pen-track-edge: var(--line);
+}
+
+@supports selector(::-moz-range-thumb) {
+  :root[data-theme="dark"] .pen-range-control {
+    --pen-track-size: 8px;
+  }
 }
 
 .pen-range-control input {
@@ -549,28 +627,45 @@ input[type="range"] {
   margin: 0;
 }
 
+.pen-range-control.adjusting input {
+  opacity: 0;
+}
+
 .pen-thumb-preview {
   --pen-preview-size: 10px;
   --pen-preview-color: var(--ink);
+  --pen-thumb-center: calc(var(--pen-thumb-size) / 2 + var(--pen-progress, 0) * (100% - var(--pen-thumb-size)));
   position: absolute;
   z-index: 3;
-  top: 50%;
-  width: 0;
-  height: 0;
+  inset: 0;
   pointer-events: none;
   opacity: 0;
-  transition: opacity 100ms ease;
 }
 
 .pen-range-control.adjusting .pen-thumb-preview {
   opacity: 1;
 }
 
+.pen-thumb-preview::before {
+  position: absolute;
+  top: calc(50% - var(--pen-track-size) / 2);
+  left: 0;
+  box-sizing: border-box;
+  width: 100%;
+  height: var(--pen-track-size);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background:
+    linear-gradient(to right, var(--pen-track-fill) var(--pen-thumb-center), var(--pen-track-color) 0) padding-box,
+    linear-gradient(to right, var(--pen-track-fill) var(--pen-thumb-center), var(--pen-track-edge) 0) border-box;
+  content: "";
+}
+
 .pen-thumb-dot,
 .pen-thumb-ring {
   position: absolute;
-  top: 0;
-  left: 0;
+  top: 50%;
+  left: var(--pen-thumb-center);
   border-radius: 50%;
   transform: translate(-50%, -50%);
 }
@@ -583,8 +678,8 @@ input[type="range"] {
 }
 
 .pen-thumb-ring {
-  width: 22px;
-  height: 22px;
+  width: var(--pen-thumb-size);
+  height: var(--pen-thumb-size);
   border: 1px solid color-mix(in srgb, var(--paper) 75%, var(--ink));
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 75%, transparent);
 }
@@ -629,7 +724,16 @@ input[type="range"] {
   opacity: 0.48;
 }
 
-.primary-button:hover,
+.file-picker:disabled,
+.primary-button:disabled {
+  cursor: not-allowed;
+  color: color-mix(in srgb, var(--ink) 65%, var(--panel));
+  border-color: transparent;
+  background: var(--panel);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.primary-button:not(:disabled):hover,
 .secondary-button:not(:disabled):hover,
 .icon-small-button:hover,
 .sort-button:hover {
@@ -704,7 +808,6 @@ input[type="range"] {
   color: #4d4943;
   background: rgba(255, 255, 255, 0.72);
   font-size: 10px;
-  font-variant-numeric: tabular-nums;
 }
 
 .folder-path-input:focus {
@@ -761,6 +864,11 @@ input[type="range"] {
   border-radius: 6px;
   background: #102024;
   object-fit: contain;
+}
+
+/* These drawings are transparent, some with dark and some with light lines; both show on a middle grey. */
+.library-item img.is-line-drawing {
+  background: #8a8a86;
 }
 
 .library-pdf-thumb {
@@ -910,10 +1018,6 @@ input[type="range"] {
   .library-panel {
     min-height: 170px;
   }
-
-  .library-list {
-    padding-bottom: 120px;
-  }
 }
 
 .crop-button-row {
@@ -1026,6 +1130,12 @@ input[type="range"] {
 }
 
 @media (max-width: 820px) {
+  /* The root box grows with the page, so its background is not tiled. */
+  html,
+  body {
+    height: auto;
+  }
+
   body {
     overflow: auto;
   }
@@ -1033,23 +1143,24 @@ input[type="range"] {
   .app-shell {
     grid-template-columns: 112px minmax(0, 1fr);
     grid-template-rows: minmax(420px, 1fr) auto;
-    min-height: 100%;
+    min-height: 100vh;
+    min-height: 100dvh;
     height: auto;
     gap: 10px;
     padding: 10px;
   }
 
   .app-shell.menus-swapped {
-    grid-template-columns: 112px minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) 112px;
   }
 
   .app-shell.menus-swapped .left-rail {
-    grid-column: 1;
+    grid-column: 2;
     grid-row: 1;
   }
 
   .app-shell.menus-swapped .workspace {
-    grid-column: 2;
+    grid-column: 1;
     grid-row: 1;
   }
 
@@ -1061,7 +1172,18 @@ input[type="range"] {
   .left-rail {
     grid-column: 1;
     grid-row: 1;
+  }
+
+  .rail-content {
     padding-top: 10px;
+  }
+
+  .color-picker-anchor {
+    --color-picker-top: 222px;
+  }
+
+  .color-picker-panel {
+    width: min(232px, calc(100vw - 150px));
   }
 
   .workspace {
@@ -1081,9 +1203,14 @@ input[type="range"] {
 
   .panel-header,
   .file-picker,
+  .app-notice,
   .secondary-button,
   .library-panel {
     grid-column: 1 / -1;
+  }
+
+  .library-panel {
+    max-height: 60vh;
   }
 
   .tool-button {
@@ -1117,20 +1244,20 @@ input[type="range"] {
 }
 
 :root[data-theme="dark"] body {
-  background: #070707;
+  background: var(--paper);
 }
 
 :root[data-theme="dark"] .left-rail,
 :root[data-theme="dark"] .settings-panel {
-  background: rgba(8, 8, 8, 0.96);
-  border-color: #1a1a1a;
+  background: color-mix(in srgb, var(--paper) 96%, transparent);
+  border-color: var(--panel);
 }
 
 :root[data-theme="dark"] .workspace,
 :root[data-theme="dark"] #cropCanvas,
 :root[data-theme="dark"] #fileCropCanvas {
-  border-color: #1a1a1a;
-  background: #0d0d0d;
+  border-color: var(--panel);
+  background: color-mix(in srgb, var(--panel) 32%, var(--paper));
 }
 
 :root[data-theme="dark"] .panel-header p,
@@ -1138,35 +1265,35 @@ input[type="range"] {
 :root[data-theme="dark"] .library-header span,
 :root[data-theme="dark"] .library-name,
 :root[data-theme="dark"] .library-empty {
-  color: #808080;
+  color: var(--ink);
 }
 
 :root[data-theme="dark"] .secondary-button,
 :root[data-theme="dark"] .icon-small-button,
-:root[data-theme="dark"] .sort-button,
-:root[data-theme="dark"] .swap-menu-button,
+:root[data-theme="dark"] .sort-button:where(:not(.active)),
+:root[data-theme="dark"] .swap-menu-button:where(:not(.active)),
 :root[data-theme="dark"] .icon-button {
-  color: #808080;
-  background: #1a1a1a;
-  border-color: #4d4d4d;
+  color: var(--ink);
+  background: var(--panel);
+  border-color: var(--line);
 }
 
 :root[data-theme="dark"] .folder-path-input,
 :root[data-theme="dark"] .library-item {
-  color: #808080;
-  background: #101010;
-  border-color: #1a1a1a;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--panel) 47%, var(--paper));
+  border-color: var(--panel);
 }
 
 :root[data-theme="dark"] .sort-toggle {
-  background: #1a1a1a;
+  background: var(--panel);
 }
 
 :root[data-theme="dark"] .library-panel,
 :root[data-theme="dark"] .text-toggle,
 :root[data-theme="dark"] .mode-button,
 :root[data-theme="dark"] .color-swatch {
-  border-color: #4d4d4d;
+  border-color: var(--line);
 }
 
 :root[data-theme="dark"] .tool-button,
@@ -1176,57 +1303,57 @@ input[type="range"] {
 :root[data-theme="dark"] .mode-button.active,
 :root[data-theme="dark"] .sort-button.active,
 :root[data-theme="dark"] .swap-menu-button.active {
-  color: #808080;
+  color: var(--ink);
 }
 
 :root[data-theme="dark"] .color-picker-button {
-  color: #808080;
+  color: var(--ink);
   background:
-    linear-gradient(#1a1a1a, #1a1a1a) padding-box,
-    conic-gradient(#4d4d4d, #808080, #4d4d4d, #1a1a1a, #4d4d4d, #808080) border-box;
+    linear-gradient(var(--panel), var(--panel)) padding-box,
+    conic-gradient(var(--accent), var(--accent-strong), var(--accent), var(--panel), var(--accent), var(--accent-strong)) border-box;
 }
 
-:root[data-theme="dark"] input[type="range"] {
+:root[data-theme="dark"] input[type="range"]:where(:not(.color-picker-hue)) {
   height: 16px;
   appearance: none;
   border-radius: 999px;
   background: linear-gradient(
     to right,
-    #4d4d4d 0 var(--range-progress),
-    #808080 var(--range-progress) 100%
+    var(--accent) 0 var(--range-progress),
+    var(--accent-strong) var(--range-progress) 100%
   ) center / 100% 6px no-repeat;
 }
 
-:root[data-theme="dark"] input[type="range"]::-webkit-slider-runnable-track {
+:root[data-theme="dark"] input[type="range"]:where(:not(.color-picker-hue))::-webkit-slider-runnable-track {
   height: 6px;
-  border: 1px solid #4d4d4d;
+  border: 1px solid var(--line);
   border-radius: 999px;
   background: transparent;
 }
 
-:root[data-theme="dark"] input[type="range"]::-webkit-slider-thumb {
+:root[data-theme="dark"] input[type="range"]:where(:not(.color-picker-hue))::-webkit-slider-thumb {
   width: 22px;
   height: 22px;
   margin-top: -9px;
   appearance: none;
-  border: 2px solid #808080;
+  border: 2px solid var(--accent-strong);
   border-radius: 50%;
-  background: #4d4d4d;
+  background: var(--accent);
 }
 
-:root[data-theme="dark"] input[type="range"]::-moz-range-track {
+:root[data-theme="dark"] input[type="range"]:where(:not(.color-picker-hue))::-moz-range-track {
   height: 6px;
-  border: 1px solid #4d4d4d;
+  border: 1px solid var(--line);
   border-radius: 999px;
   background: transparent;
 }
 
-:root[data-theme="dark"] input[type="range"]::-moz-range-thumb {
+:root[data-theme="dark"] input[type="range"]:where(:not(.color-picker-hue))::-moz-range-thumb {
   width: 18px;
   height: 18px;
-  border: 2px solid #808080;
+  border: 2px solid var(--accent-strong);
   border-radius: 50%;
-  background: #4d4d4d;
+  background: var(--accent);
 }
 
 :root[data-theme] .color-picker-hue {
@@ -1235,7 +1362,13 @@ input[type="range"] {
   background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
 }
 
-:root[data-theme] .color-picker-hue::-webkit-slider-runnable-track,
+:root[data-theme] .color-picker-hue::-webkit-slider-runnable-track {
+  height: 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+}
+
 :root[data-theme] .color-picker-hue::-moz-range-track {
   height: 10px;
   border: 0;
@@ -1256,6 +1389,7 @@ input[type="range"] {
   width: 14px;
   height: 14px;
   border: 2px solid #fff;
+  border-radius: 50%;
   background: transparent;
   box-shadow: 0 0 0 1px #202124;
 }
@@ -1266,15 +1400,22 @@ input[type="range"] {
   .primary-button,
   .secondary-button,
   .icon-button,
-  .icon-small-button,
+  .icon-small-button
+):not(:disabled):hover {
+  color: var(--panel);
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+  filter: none;
+}
+
+/* Only an outline: the fill of these buttons shows whether they are on. */
+:root[data-theme="dark"] :is(
   .text-toggle,
   .mode-button,
   .sort-button,
   .swap-menu-button
 ):not(:disabled):hover {
-  color: #1a1a1a;
-  background: #808080;
-  border-color: #808080;
+  box-shadow: inset 0 0 0 1px var(--accent-strong);
   filter: none;
 }
 
@@ -1349,8 +1490,8 @@ input[type="range"] {
 
 :root:is([data-theme="violet"], [data-theme="sunset"]) .secondary-button,
 :root:is([data-theme="violet"], [data-theme="sunset"]) .icon-small-button,
-:root:is([data-theme="violet"], [data-theme="sunset"]) .sort-button,
-:root:is([data-theme="violet"], [data-theme="sunset"]) .swap-menu-button,
+:root:is([data-theme="violet"], [data-theme="sunset"]) .sort-button:where(:not(.active)),
+:root:is([data-theme="violet"], [data-theme="sunset"]) .swap-menu-button:where(:not(.active)),
 :root:is([data-theme="violet"], [data-theme="sunset"]) .icon-button,
 :root:is([data-theme="violet"], [data-theme="sunset"]) .sort-toggle {
   color: var(--ink);
@@ -1390,6 +1531,16 @@ input[type="range"] {
 
 /* Personal theme overrides are deliberately last: all themed surfaces consume
    the seven editable root colors instead of retaining hard-coded preset values. */
+:root[data-theme] {
+  --theme-surface: color-mix(in srgb, var(--panel) 94%, transparent);
+  --theme-soft: var(--panel);
+  --theme-border: var(--line);
+  --theme-body-background:
+    radial-gradient(circle at 50% 10%, color-mix(in srgb, var(--accent-strong) 28%, transparent), transparent 28%),
+    linear-gradient(150deg, var(--paper) 0%, var(--panel) 58%, var(--line) 100%);
+  --shadow: 0 18px 45px color-mix(in srgb, var(--ink) 28%, transparent);
+}
+
 :root[data-theme] body {
   background: var(--theme-body-background);
 }
@@ -1420,8 +1571,8 @@ input[type="range"] {
 :root[data-theme] :is(
   .secondary-button,
   .icon-small-button,
-  .sort-button,
-  .swap-menu-button,
+  .sort-button:where(:not(.active)),
+  .swap-menu-button:where(:not(.active)),
   .icon-button,
   .sort-toggle
 ) {

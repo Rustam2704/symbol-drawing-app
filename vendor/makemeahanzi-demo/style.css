@@ -209,6 +209,7 @@ body {
   position: absolute;
   bottom: 0;
   left: 0;
+  overflow: hidden;
   right: 0;
   top: 60px;
 }
@@ -226,6 +227,7 @@ body {
 #search #wrapper .handwriting {
   background-color: white;
   height: 512px;
+  touch-action: none;
   width: 512px;
 }
 #search #wrapper .controls .button {

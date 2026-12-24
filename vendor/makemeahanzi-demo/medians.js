@@ -40,9 +40,13 @@ const loadBinaryData = (url) => {
     request.open('GET', url, true);
     request.responseType = 'arraybuffer';
     request.onload = (event) => {
-      if (request.status != 200) throw req;
+      if (request.status != 200) {
+        reject(new Error(`${url}: ${request.status}`));
+        return;
+      }
       resolve(new Uint8Array(request.response));
     }
+    request.onerror = () => reject(new Error(`${url} was not loaded`));
     request.send(null);
   });
 }
@@ -62,4 +66,4 @@ const decodeMedians = (buffer) => {
 // Returns a Promise that resolves to a list of [character, medians] pairs,
 // where [medians] is a preprocessed Matcher entry for that character.
 this.makemeahanzi.mediansPromise =
-    loadBinaryData('/vendor/makemeahanzi-demo/medians.bin').then(decodeMedians).catch(console.error);
+    loadBinaryData('/vendor/makemeahanzi-demo/medians.bin').then(decodeMedians);

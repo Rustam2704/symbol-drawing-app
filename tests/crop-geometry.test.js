@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   clampPointToRect,
+  cropTouchesImage,
   fitFileCropPreview,
   fitImagePreview,
   imageCropToPreviewRect,
@@ -14,15 +15,38 @@ import {
 } from "../modules/crop-geometry.js";
 
 test("image crop round-trips through preview coordinates", () => {
-  const preview = fitImagePreview({ width: 1000, height: 500 }, { width: 600, height: 400 }, 20);
+  const image = { width: 1000, height: 500 };
+  const preview = fitImagePreview(image, { width: 600, height: 400 }, 20);
   const crop = { x: 100, y: 50, width: 400, height: 200 };
-  assert.deepEqual(previewRectToImageCrop(imageCropToPreviewRect(crop, preview), preview), crop);
+  assert.deepEqual(previewRectToImageCrop(imageCropToPreviewRect(crop, preview), preview, image), crop);
+});
+
+test("a piece of a tiny picture is at least one pixel and stays inside it", () => {
+  const image = { width: 3, height: 3 };
+  const preview = fitImagePreview(image, { width: 300, height: 300 }, 0);
+  assert.deepEqual(
+    previewRectToImageCrop({ x: 299, y: 299, width: 1, height: 1 }, preview, image),
+    { x: 2, y: 2, width: 1, height: 1 },
+  );
 });
 
 test("file crop square round-trips through padded preview", () => {
   const preview = fitFileCropPreview({ width: 500, height: 300 }, { width: 800, height: 600 }, 40, 24);
   const crop = { x: -20, y: 10, width: 320, height: 320 };
   assert.deepEqual(previewSquareToImageCrop(imageSquareToPreviewRect(crop, preview), preview), crop);
+});
+
+test("the space around a long picture lets one square hold all of it", () => {
+  const preview = fitFileCropPreview({ width: 1000, height: 100 }, { width: 600, height: 400 }, 0, 0);
+  assert.deepEqual(preview.space, { x: 0, y: -450, width: 1000, height: 1000 });
+  assert.equal(preview.width, preview.height);
+});
+
+test("a crop beside the picture is told from one that touches it", () => {
+  const image = { width: 100, height: 100 };
+  assert.equal(cropTouchesImage({ x: -30, y: -30, width: 30, height: 30 }, image), false);
+  assert.equal(cropTouchesImage({ x: 100, y: 20, width: 30, height: 30 }, image), false);
+  assert.equal(cropTouchesImage({ x: -30, y: -30, width: 31, height: 31 }, image), true);
 });
 
 test("selection helpers clamp and normalize geometry", () => {
