@@ -1,3 +1,8 @@
+import { ensureTabIdentity } from "/modules/tab-identity.js";
+
+// The drawing pad finds its newest drawing by it, also when this page was the first of the tab.
+ensureTabIdentity();
+
 const search = document.querySelector("#search");
 const wrapper = document.querySelector("#wrapper");
 const characterView = document.querySelector("#character");

@@ -1,4 +1,8 @@
 import { PaddleOCR } from "/vendor/paddleocr/index.mjs";
+import { ensureTabIdentity } from "/modules/tab-identity.js";
+
+// The drawing pad finds its newest drawing by it, also when this page was the first of the tab.
+ensureTabIdentity();
 
 const photoInput = document.querySelector("#photoInput");
 const photoPreview = document.querySelector("#photoPreview");

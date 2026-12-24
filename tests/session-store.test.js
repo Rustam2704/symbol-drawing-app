@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createSessionStore } from "../modules/session-store.js";
+import { ensureTabIdentity } from "../modules/tab-identity.js";
 
-function memoryStorage() {
-  const values = new Map();
+function memoryStorage(earlier = []) {
+  const values = new Map(earlier);
   return {
     values,
     getItem: (key) => values.get(key) ?? null,
@@ -444,6 +445,194 @@ test("a page is behind also when the later page found no room in the tab's stora
   tab.setItem = accept;
   assert.equal(first.read().strokes.length, 2);
   assert.equal(first.isBehind(), false);
+});
+
+// A browser as Firefox is. A page gets the tab's storage as it is when the page is loaded; what a
+// later page writes there does not reach it, and a reload of a page that Back has revived reads the
+// same old copy. The storage that all tabs share is always as it is now.
+function firefox() {
+  const shared = memoryStorage();
+  function openTab() {
+    const latest = memoryStorage();
+    function openPage() {
+      const { values, getItem } = memoryStorage(latest.values);
+      const view = {
+        getItem,
+        setItem(key, value) {
+          latest.setItem(key, value);
+          values.set(key, value);
+        },
+        removeItem(key) {
+          latest.removeItem(key);
+          values.delete(key);
+        },
+      };
+      function load() {
+        const store = createSessionStore({
+          getStorages: () => [view, shared],
+          tab: ensureTabIdentity({ getStorage: () => view }),
+        });
+        return { view, store, session: store.read(), reload: load };
+      }
+      return load();
+    }
+    return { latest, openPage };
+  }
+  return { shared, openTab };
+}
+
+const xOfStrokes = (session) => session.strokes.map((stroke) => stroke.points[0].x);
+
+test("a page revived with an old copy of the tab's storage begins anew from the newest drawing", () => {
+  const { shared, openTab } = firefox();
+  const { openPage } = openTab();
+  const first = openPage();
+  assert.equal(first.session, null);
+  first.store.write({ folder: "images", strokes: addStroke([], 100) });
+  assert.equal(first.store.isBehind(), false);
+
+  const second = openPage();
+  assert.deepEqual(xOfStrokes(second.session), [100]);
+  assert.equal(second.store.isBehind(), false);
+  second.store.write({ folder: "images", strokes: addStroke(second.session.strokes, 200) });
+  assert.equal(second.store.isBehind(), false);
+
+  assert.equal(recordOf(first.view).strokes.length, 1);
+  assert.equal(first.store.isBehind(), true);
+  const revived = first.reload();
+  assert.deepEqual(xOfStrokes(revived.session), [100, 200]);
+  assert.equal(revived.store.isBehind(), false);
+
+  const { tab, sequence } = recordOf(shared);
+  const strokes = addStroke(revived.session.strokes, 300);
+  assert.deepEqual(revived.store.write({ folder: "images", strokes }), { reload: "kept", nextOpening: "kept" });
+  for (const record of [recordOf(shared), recordOf(revived.view)]) {
+    assert.equal(record.tab, tab);
+    assert.equal(record.sequence, sequence + 1);
+    assert.equal(record.strokes.length, 3);
+  }
+  assert.equal(revived.store.isBehind(), false);
+
+  // Forward: now the second page is the one that was left behind.
+  assert.equal(second.store.isBehind(), true);
+  assert.deepEqual(xOfStrokes(second.reload().session), [100, 200, 300]);
+});
+
+test("a later drawing of another tab never takes the place of the tab's own", () => {
+  const { shared, openTab } = firefox();
+  const own = openTab().openPage();
+  own.store.write({ folder: "images", strokes: addStroke([], 100) });
+
+  const other = openTab().openPage();
+  assert.deepEqual(xOfStrokes(other.session), [100]);
+  let { strokes } = other.session;
+  for (const x of [200, 300, 400]) {
+    strokes = addStroke(strokes, x);
+    other.store.write({ folder: "images", strokes });
+  }
+  assert.notEqual(recordOf(shared).tab, recordOf(own.view).tab);
+  assert.ok(recordOf(shared).sequence > recordOf(own.view).sequence);
+
+  assert.equal(own.store.isBehind(), false);
+  assert.deepEqual(xOfStrokes(own.reload().session), [100]);
+  // A new tab has no record of its own and takes the shared one, whoever wrote it.
+  assert.equal(openTab().openPage().session.strokes.length, 4);
+});
+
+test("an earlier record of the same tab in the shared storage is not preferred to the tab's own", (t) => {
+  t.mock.method(console, "warn", () => {});
+  const { shared, openTab } = firefox();
+  const { store, view, reload } = openTab().openPage();
+  store.write({ folder: "images", strokes: addStroke([], 100) });
+  const accept = shared.setItem;
+  shared.setItem = refuse;
+  store.write({ folder: "images", strokes: addStroke(addStroke([], 100), 200) });
+  assert.ok(recordOf(shared).sequence < recordOf(view).sequence);
+  assert.equal(store.isBehind(), false);
+  assert.deepEqual(xOfStrokes(reload().session), [100, 200]);
+
+  shared.setItem = accept;
+  const { sequence, tab } = recordOf(view);
+  shared.setItem("symbolPracticeSession", JSON.stringify({ format: 1, tab, sequence, strokes: [recordOfStroke()] }));
+  assert.equal(store.isBehind(), false);
+  assert.deepEqual(xOfStrokes(reload().session), [100, 200]);
+});
+
+test("a page is behind also when the tab's storage never had room for a drawing", (t) => {
+  t.mock.method(console, "warn", () => {});
+  const { shared, openTab } = firefox();
+  const { latest, openPage } = openTab();
+  const first = openPage();
+  latest.setItem = refuse;
+  first.store.write({ folder: "images", strokes: addStroke([], 100) });
+  assert.equal(first.store.isBehind(), false);
+
+  const second = openPage();
+  second.store.write({ folder: "images", strokes: addStroke(second.session.strokes, 200) });
+  for (const { view } of [first, second]) assert.equal(view.getItem("symbolPracticeSession"), null);
+  assert.equal(second.store.isBehind(), false);
+  assert.equal(first.store.isBehind(), true);
+  assert.deepEqual(xOfStrokes(first.reload().session), [100, 200]);
+  assert.equal(recordOf(shared).sequence, 2);
+});
+
+test("a write that no storage took does not hide what a later page stored", (t) => {
+  t.mock.method(console, "warn", () => {});
+  const { shared, openTab } = firefox();
+  const { latest, openPage } = openTab();
+  const first = openPage();
+  const strokes = addStroke([], 100);
+  first.store.write({ folder: "images", strokes });
+  const accepts = [latest, shared].map((storage) => storage.setItem);
+  for (const storage of [latest, shared]) storage.setItem = refuse;
+  for (const x of [200, 300]) {
+    const lost = { folder: "images", strokes: addStroke(strokes, x) };
+    assert.deepEqual(first.store.write(lost), { reload: "failed", nextOpening: "failed" });
+  }
+  [latest, shared].forEach((storage, index) => { storage.setItem = accepts[index]; });
+  assert.equal(first.store.isBehind(), false);
+
+  const second = openPage();
+  second.store.write({ folder: "images", strokes: addStroke(second.session.strokes, 400) });
+  assert.equal(first.store.isBehind(), true);
+  assert.deepEqual(xOfStrokes(first.reload().session), [100, 400]);
+});
+
+test("records that do not tell their tab are read as before: the tab's own one first", () => {
+  const { shared, openTab } = firefox();
+  const { store, view, reload } = openTab().openPage();
+  const record = (count) => JSON.stringify({ format: 1, folder: "images", strokes: Array(count).fill(recordOfStroke()) });
+  shared.setItem("symbolPracticeSession", record(2));
+  assert.equal(reload().session.strokes.length, 2);
+
+  view.setItem("symbolPracticeSession", record(1));
+  assert.equal(reload().session.strokes.length, 1);
+  const { strokes } = store.read();
+  assert.equal(strokes.length, 1);
+  assert.equal(store.isBehind(), false);
+  shared.setItem("symbolPracticeSession", record(3));
+  assert.equal(store.isBehind(), false);
+
+  store.write({ folder: "images", strokes: addStroke(strokes) });
+  assert.equal(recordOf(view).sequence, 1);
+  assert.equal(recordOf(shared).sequence, 1);
+  assert.equal(recordOf(shared).tab, recordOf(view).tab);
+});
+
+test("a tab without an identity knows only its own record as its own", () => {
+  const { shared, openTab } = browser();
+  const { tab, store, reload } = openTab();
+  store.write({ folder: "images", strokes: addStroke() });
+  for (const record of [recordOf(tab), recordOf(shared)]) {
+    assert.equal("tab" in record, false);
+    assert.equal("sequence" in record, false);
+  }
+  for (const stranger of [{}, { tab: null, sequence: 9 }, { tab: "a", sequence: 9 }]) {
+    const record = { format: 1, ...stranger, strokes: [recordOfStroke(), recordOfStroke()] };
+    shared.setItem("symbolPracticeSession", JSON.stringify(record));
+    assert.equal(store.isBehind(), false);
+    assert.equal(reload().session.strokes.length, 1);
+  }
 });
 
 test("a page is not behind a storage that cannot be read", () => {

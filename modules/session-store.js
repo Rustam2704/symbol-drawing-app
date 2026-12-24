@@ -1,4 +1,5 @@
 import { THEME_COLORS } from "./app-settings.js";
+import { createRandomName } from "./tab-identity.js";
 
 const KEY = "symbolPracticeSession";
 const FORMAT = 1;
@@ -131,26 +132,26 @@ function identify(text) {
   return `text:${text.length}-${(first >>> 0).toString(36)}-${(second >>> 0).toString(36)}`;
 }
 
-// crypto.randomUUID is missing when the page is opened over plain http from another device.
-function createRevision() {
-  return Array.from(crypto.getRandomValues(new Uint32Array(4)), (part) => part.toString(36)).join("-");
-}
-
 // The drawing is kept twice: for the tab itself (reload, a visit to another page) and, for the
 // next time the program is opened, in the storage that all tabs share. The shared record is one
 // for all tabs, so each record names its strokes with a revision: a tab that has not changed its
 // strokes replaces only a record of the same strokes, never a drawing made in another tab.
+// `tab` is the identity of the tab, null when it has none. With it each record also tells which tab
+// wrote it and, by a sequence that grows with every write, which of that tab's records is later.
 export function createSessionStore({
   getStorages = () => [globalThis.sessionStorage, globalThis.localStorage],
+  tab = null,
 } = {}) {
   const packedStrokes = new WeakMap();
   // The strokes this tab read or wrote last, their revision, and what the shared record that they
   // may replace is known by. The last two differ only while a change of the strokes has not found
   // room in the shared storage.
   let held;
-  // The whole record of the tab as this store read or wrote it last, null when there was none. All
-  // pages of the tab continue this one record, so another text there was written by a later page.
+  // The whole record of the tab as this store read or wrote it last, null when there was none.
+  // Another text there was written by a later page of the tab.
   let tabRecord = null;
+  // The highest sequence among the records of this tab that this store has read or written.
+  let sequence = 0;
   forget();
 
   function forget() {
@@ -164,6 +165,34 @@ export function createSessionStore({
       return [];
     }
   }
+
+  // The tab's record and the shared one: null where there is none, undefined where nothing can be read.
+  function readTexts() {
+    return storages().map((storage) => {
+      try {
+        return storage?.getItem(KEY);
+      } catch {
+        return undefined;
+      }
+    });
+  }
+
+  // Answers 0 for a record that another tab wrote or that does not tell its tab.
+  function sequenceOf(text) {
+    const head = tab !== null && text ? readHead(text) : null;
+    return head?.tab === tab && Number.isSafeInteger(head.sequence) ? head.sequence : 0;
+  }
+
+  // The one rule for which record is the newest of this tab: its own one, unless this same tab wrote
+  // the shared one later. That happens where the tab's storage has no room for the drawing, and in
+  // Firefox: a page that Back revives there, and its reload too, sees the tab's storage as it was
+  // when the page was left, while the shared storage is always as it is now. The record of another
+  // tab never takes the place of an own one.
+  // Two limits are accepted. A duplicated tab begins with a copy of the tab's storage and so with
+  // the same identity: when both copies are then drawn on, a reload of one takes the later drawing
+  // of the other. And when the later page could not store its drawing in the shared storage, or
+  // another tab has replaced it there since, a page that is revived in Firefox cannot know of it.
+  const isSharedLater = (shared, ownSequence) => sequenceOf(shared) > ownSequence;
 
   function pack(stroke) {
     if (!packedStrokes.has(stroke)) packedStrokes.set(stroke, packStroke(stroke));
@@ -227,33 +256,29 @@ export function createSessionStore({
   return {
     read() {
       forget();
-      tabRecord = null;
-      for (const [index, storage] of storages().entries()) {
+      const [own, shared] = readTexts();
+      tabRecord = own ?? null;
+      sequence = Math.max(sequence, sequenceOf(own), sequenceOf(shared));
+      for (const text of isSharedLater(shared, sequenceOf(own)) ? [shared, own] : [own, shared]) {
         try {
-          const text = storage?.getItem(KEY) ?? null;
-          if (index === 0) tabRecord = text;
           const saved = JSON.parse(text || "null");
           if (saved?.format !== FORMAT) continue;
           const session = readSession(saved);
           remember(saved, session.strokes);
           return session;
         } catch {
-          // Damaged or written by another version: the next storage may have a usable one.
+          // Damaged or written by another version: the other record may be a usable one.
         }
       }
       return null;
     },
 
     // Whether another page of this tab has stored its state since this store read or wrote the
-    // tab's record: what is held here is then an earlier state, and writing it would undo that one.
+    // newest record: what is held here is then an earlier state, and writing it would undo that one.
     isBehind() {
-      const [tab] = storages();
-      try {
-        return Boolean(tab) && tab.getItem(KEY) !== tabRecord;
-      } catch {
-        // Nothing can be read there, so there is nothing newer to begin from.
-        return false;
-      }
+      const [own, shared] = readTexts();
+      // Where nothing can be read, there is nothing newer to begin from.
+      return (own !== undefined && own !== tabRecord) || isSharedLater(shared, sequence);
     },
 
     // Answers separately whether the drawing outlives a reload and whether it is there the next
@@ -263,21 +288,25 @@ export function createSessionStore({
     // have not changed since.
     // `grounds` tells which pictures the strokes were drawn over: a list of { picture, strokes }.
     write({ strokes, grounds = [], ...others }) {
-      const [tab, shared] = storages();
+      const [own, shared] = storages();
       const packed = packAll(strokes);
       const isChanged = packed !== held.strokes;
       held.strokes = packed;
-      if (isChanged || !held.revision) held.revision = createRevision();
+      if (isChanged || !held.revision) held.revision = createRandomName();
       const { revision } = held;
+      const next = sequence + 1;
+      const writer = tab === null ? {} : { tab, sequence: next };
       const rest = { ...others, grounds: packGrounds(grounds, strokes) };
       const makeRecord = (extra) => (
-        `${JSON.stringify({ format: FORMAT, revision, ...extra, ...rest }).slice(0, -1)}${STROKES_START}${packed}]}`
+        `${JSON.stringify({ format: FORMAT, revision, ...writer, ...extra, ...rest }).slice(0, -1)}${STROKES_START}${packed}]}`
       );
 
       const nextOpening = writeShared(shared, makeRecord(), isChanged);
       // The right to replace the shared record outlives a reload, too.
       const replaces = nextOpening === "failed" ? held.replaces : undefined;
-      const reload = writeTab(tab, makeRecord({ replaces }), nextOpening === "kept");
+      const reload = writeTab(own, makeRecord({ replaces }), nextOpening === "kept");
+      // A number that no record got stays free: the next page of the tab will use it.
+      if (reload === "kept" || nextOpening === "kept") sequence = next;
       return { reload, nextOpening };
     },
   };

@@ -53,6 +53,7 @@ import { createRequestGate } from "./modules/request-gate.js";
 import { createSessionStore } from "./modules/session-store.js";
 import { createSpriteAnimation } from "./modules/sprite-animation.js";
 import { createStrokeLayer } from "./modules/stroke-layer.js";
+import { ensureTabIdentity } from "./modules/tab-identity.js";
 import { calculateRangePercent, getErrorMessage, normalizeColor, shortenMiddle } from "./modules/ui-utils.js";
 
 const {
@@ -231,7 +232,7 @@ const backgroundScaleSlider = createRangeSlider({
 
 const history = createHistory();
 const pictureLayout = createPictureLayout();
-const sessionStore = createSessionStore();
+const sessionStore = createSessionStore({ tab: ensureTabIdentity() });
 const session = sessionStore.read();
 const folderChoice = createFolderChoice({
   rememberedFolder: session?.folder,
@@ -1897,7 +1898,7 @@ canvas.addEventListener("contextmenu", (event) => {
   // A pen held still, or a long touch, is not a request for the browser's menu.
   if (state.activePointer) event.preventDefault();
 });
-for (const surface of [canvas, cropCanvas, fileCropCanvas]) {
+for (const surface of [canvas, cropCanvas, fileCropCanvas, colorPickerField]) {
   // `touch-action` only forbids the scroll. As long as the touch itself is not taken, the browser
   // still sees a fling in a quick stroke, and a tap that follows soon gives its button no click.
   surface.addEventListener("touchstart", (event) => event.preventDefault(), { passive: false });

@@ -25,7 +25,8 @@ The command runs the JavaScript unit tests and Python server tests. Browser-leve
 - `modules/history.js` — undo steps (the last 200); steps share the finished strokes, which never change.
 - `modules/stroke-layer.js` — finished strokes drawn once into their own layer, so that a new stroke does not redraw them.
 - `modules/picture-layout.js` — the whole place of the picture on the pad (area, fit, scale, offsets): it follows the window until something is drawn on it, and the drawing remembers it for every picture that was drawn on.
-- `modules/session-store.js` — the drawing, pen colours, folder and open picture, kept across a reload and a closed tab.
+- `modules/session-store.js` — the drawing, pen colours, folder and open picture, kept across a reload and a closed tab. It decides which stored record is the newest of its tab.
+- `modules/tab-identity.js` — the name of a browser tab, kept in the tab's own storage. Every page of the program (pad, Learn, Generate) calls it when it loads.
 - `modules/notice-line.js` — the line with messages: what the last action said, and the states that still hold.
 - `modules/range-slider.js` — a slider, the value its position stands for, and its label.
 - `modules/folder-choice.js`, `modules/folder-path-field.js` — which folder is wanted, and the field that shows its path and takes another one.
