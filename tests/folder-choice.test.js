@@ -108,3 +108,34 @@ test("the remembered folder gives way only to a folder that has been read", () =
   folders.begin({ folder: "" }).succeed("/images");
   assert.equal(folders.remembered, "/images");
 });
+
+test("a folder that is read again is not another folder", () => {
+  const folders = createFolderChoice();
+  // Nothing has been read yet: the folder that the page begins with is another one than none.
+  const first = folders.begin({ folder: "" });
+  assert.equal(folders.isReadingAnother, true);
+  first.succeed("images", { path: "/program/images" });
+  assert.equal(folders.isReadingAnother, false);
+
+  // After a crop and by Refresh.
+  const again = folders.begin();
+  assert.deepEqual([folders.isReading, folders.isReadingAnother], [true, false]);
+  again.succeed("images", { path: "/program/images" });
+  // Asked for by the name it is known under.
+  folders.begin({ folder: "images" });
+  assert.equal(folders.isReadingAnother, false);
+
+  const other = folders.begin({ folder: "/elsewhere" });
+  assert.deepEqual([folders.isReading, folders.isReadingAnother], [true, true]);
+  other.fail();
+  assert.deepEqual([folders.isReading, folders.isReadingAnother], [false, false]);
+  folders.begin();
+  assert.equal(folders.isReadingAnother, false);
+
+  // A folder that never opened leaves nothing to read again.
+  const never = createFolderChoice();
+  never.begin({ folder: "/typed" }).fail();
+  never.begin();
+  assert.equal(never.isReadingAnother, true);
+});
+

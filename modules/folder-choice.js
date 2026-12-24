@@ -9,6 +9,7 @@ import { createRequestGate } from "./request-gate.js";
 export function createFolderChoice({ rememberedFolder = "", canReadPaths = () => true } = {}) {
   const gate = createRequestGate();
   let lastRead = { folder: "", path: "", fromLink: false };
+  let hasRead = false;
   let wanted = lastRead;
   let remembered = rememberedFolder;
 
@@ -24,6 +25,12 @@ export function createFolderChoice({ rememberedFolder = "", canReadPaths = () =>
 
     get isReading() {
       return gate.isPending;
+    },
+
+    // False while the folder that was read last is read again (after a crop, by Refresh): what is
+    // shown of it stays until the new list is there.
+    get isReadingAnother() {
+      return gate.isPending && !(hasRead && wanted.folder === lastRead.folder);
     },
 
     // The folder to begin with next time: the last one that has been read, also when a link named
@@ -50,6 +57,7 @@ export function createFolderChoice({ rememberedFolder = "", canReadPaths = () =>
         succeed(readFolder, { isPath = true, path = readFolder } = {}) {
           if (!request.isCurrent()) return;
           lastRead = { folder: readFolder, path, fromLink: false };
+          hasRead = true;
           wanted = lastRead;
           if (isPath) remembered = readFolder;
           request.end();

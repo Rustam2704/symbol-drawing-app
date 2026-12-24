@@ -16,6 +16,7 @@ const selectors = {
   chooseFileButton: "#chooseFileButton",
   chooseBrowserFilesButton: "#chooseBrowserFilesButton",
   appNotice: "#appNotice",
+  padNotice: "#padNotice",
   penSizeInput: "#penSize",
   penRangeControl: "#penRangeControl",
   penThumbPreview: "#penThumbPreview",

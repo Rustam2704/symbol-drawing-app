@@ -556,6 +556,30 @@ input {
   background: var(--accent-strong);
 }
 
+/* A state of the drawing itself, told where the user looks while drawing. */
+.pad-notice {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  left: 12px;
+  z-index: 3;
+  width: fit-content;
+  margin: 0 auto;
+  padding: 6px 10px;
+  border: 1px solid rgba(94, 86, 74, 0.24);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+.pad-notice[hidden] {
+  display: none;
+}
+
 .app-notice {
   margin: 0;
   color: var(--ink);

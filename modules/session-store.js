@@ -294,6 +294,31 @@ export function createSessionStore({
     return later !== null && (version === null || isLater(later, version));
   }
 
+  // The records in the order in which a page of this tab would try them now.
+  function inReadingOrder(own, shared) {
+    return isContinued(shared, own ? readLineage(readHead(own)) : null) ? [shared, own] : [own, shared];
+  }
+
+  // The number of strokes in the first of the records that can be read, 0 when none can. A record
+  // may be as large as the storage, so the number is kept with the text that it was counted in.
+  let counted = { text: null, strokes: 0 };
+  function countStrokes(texts) {
+    for (const text of texts) {
+      if (!text) continue;
+      if (text !== counted.text) {
+        try {
+          const saved = JSON.parse(text);
+          if (saved?.format !== FORMAT || !Array.isArray(saved.strokes)) continue;
+          counted = { text, strokes: saved.strokes.length };
+        } catch {
+          continue;
+        }
+      }
+      return counted.strokes;
+    }
+    return 0;
+  }
+
   // The lineage of a change that is made here.
   function growLineage() {
     const version = { page, sequence: changes + 1 };
@@ -366,8 +391,7 @@ export function createSessionStore({
       forget();
       const [own, shared] = readTexts();
       tabRecord = own ?? null;
-      const isOwnContinued = isContinued(shared, own ? readLineage(readHead(own)) : null);
-      for (const text of isOwnContinued ? [shared, own] : [own, shared]) {
+      for (const text of inReadingOrder(own, shared)) {
         try {
           const saved = JSON.parse(text || "null");
           if (saved?.format !== FORMAT) continue;
@@ -390,6 +414,14 @@ export function createSessionStore({
       const [own, shared] = readTexts();
       // Where nothing can be read, there is nothing newer to begin from.
       return (own !== undefined && own !== tabRecord) || isContinued(shared, lineage);
+    },
+
+    // What a failed `write` has left: how many strokes a reload of this page and the next opening
+    // of the program would bring back now. It need not be the beginning of what is on the pad:
+    // the drawing may have been deleted and brought back since the last record that found room.
+    countStored() {
+      const [own, shared] = readTexts();
+      return { reload: countStrokes(inReadingOrder(own, shared)), nextOpening: countStrokes([shared]) };
     },
 
     // Answers separately whether the drawing outlives a reload and whether it is there the next

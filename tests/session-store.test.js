@@ -290,6 +290,42 @@ test("a full shared storage keeps its earlier record and the tab keeps the drawi
   assert.equal(openTab().session.strokes.length, 2);
 });
 
+test("a store tells what a full storage has left, which need not be all but the last strokes", (t) => {
+  t.mock.method(console, "warn", () => {});
+  const { shared, openTab } = browser();
+  const { tab: latest, store, reload } = openTab();
+  assert.deepEqual(store.countStored(), { reload: 0, nextOpening: 0 });
+  const strokes = [100, 200, 300, 400].reduce(addStroke, []);
+  store.write({ folder: "images", strokes: strokes.slice(0, 3) });
+  assert.deepEqual(store.countStored(), { reload: 3, nextOpening: 3 });
+
+  // The fourth stroke finds no room: the first three stay.
+  const accepts = [latest, shared].map((storage) => storage.setItem);
+  const refuseLarge = (storage, accept) => (key, text) => {
+    if (JSON.parse(text).strokes.length > 3) refuse();
+    accept.call(storage, key, text);
+  };
+  [latest, shared].forEach((storage, index) => { storage.setItem = refuseLarge(storage, accepts[index]); });
+  const failed = { reload: "failed", nextOpening: "failed" };
+  assert.deepEqual(store.write({ folder: "images", strokes }), failed);
+  assert.deepEqual(store.countStored(), { reload: 3, nextOpening: 3 });
+
+  // Deleted: the empty drawing is stored. Brought back: it finds no room again, and nothing of it
+  // is there for a reload.
+  assert.deepEqual(store.write({ folder: "images", strokes: [] }), { reload: "kept", nextOpening: "kept" });
+  assert.deepEqual(store.write({ folder: "images", strokes }), failed);
+  assert.deepEqual(store.countStored(), { reload: 0, nextOpening: 0 });
+  assert.deepEqual(reload().session.strokes, []);
+
+  // Only the shared storage is full: a reload has all of it, the next opening what was there.
+  latest.setItem = accepts[0];
+  assert.deepEqual(store.write({ folder: "images", strokes }), { reload: "kept", nextOpening: "failed" });
+  assert.deepEqual(store.countStored(), { reload: 4, nextOpening: 0 });
+  // A record that cannot be read counts as none.
+  shared.values.set("symbolPracticeSession", "{");
+  assert.equal(store.countStored().nextOpening, 0);
+});
+
 test("a drawing that waits for room does not replace what another tab drew meanwhile", (t) => {
   t.mock.method(console, "warn", () => {});
   const { shared, openTab } = browser();

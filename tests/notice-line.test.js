@@ -5,8 +5,9 @@ import { createNoticeLine } from "../modules/notice-line.js";
 
 function openLine() {
   const shown = [];
-  const line = createNoticeLine({ show: (text) => shown.push(text) });
-  return { ...line, shown, text: () => shown.at(-1) ?? "" };
+  const states = [];
+  const line = createNoticeLine({ show: (text) => shown.push(text), showState: (text) => states.push(text) });
+  return { ...line, shown, states, text: () => shown.at(-1) ?? "", state: () => states.at(-1) ?? "" };
 }
 
 test("the line shows the last message until it is cleared", () => {
@@ -17,65 +18,38 @@ test("the line shows the last message until it is cleared", () => {
   assert.equal(line.text(), "The folder was not found.");
   line.say();
   assert.equal(line.text(), "");
+  assert.deepEqual(line.states, []);
 });
 
-test("a state that still holds is shown again when the message is over", () => {
+test("a state that still holds is shown in its own place, whatever is said meanwhile", () => {
   const line = openLine();
   line.hold("storage", "Too large.");
-  assert.equal(line.text(), "Too large.");
-  // An action that only clears the line, such as Refresh.
+  assert.deepEqual([line.state(), line.text()], ["Too large.", ""]);
+  // An action that only clears the line, such as Refresh, and one that has a message.
   line.say();
-  assert.equal(line.text(), "Too large.");
-
   line.say("Cropped.");
-  // The state is found again with every stroke; the message is newer.
+  // The state is found again with every stroke.
   line.hold("storage", "Too large.");
-  assert.equal(line.text(), "Cropped.");
-  line.say("");
-  assert.equal(line.text(), "Too large.");
+  assert.deepEqual([line.state(), line.text()], ["Too large.", "Cropped."]);
+  assert.deepEqual(line.states, ["Too large."]);
 
   line.release("storage");
-  assert.equal(line.text(), "");
-  line.say();
-  assert.equal(line.text(), "");
+  assert.deepEqual([line.state(), line.text()], ["", "Cropped."]);
+  line.release("storage");
+  assert.deepEqual(line.states, ["Too large.", ""]);
 });
 
-test("a state whose text has changed is said again", () => {
+test("a state whose text has changed is told again, and of two states the one told last", () => {
   const line = openLine();
   line.hold("storage", "Missing after the tab is closed.");
-  line.say("Cropped.");
   line.hold("storage", "Missing after a reload.");
-  assert.equal(line.text(), "Missing after a reload.");
-});
-
-test("a released state does not touch a message or another state", () => {
-  const line = openLine();
-  line.hold("storage", "Too large.");
-  line.say("Cropped.");
+  assert.equal(line.state(), "Missing after a reload.");
+  line.hold("server", "The server has stopped.");
+  assert.equal(line.state(), "The server has stopped.");
+  line.hold("storage", "Missing after the tab is closed.");
+  assert.equal(line.state(), "Missing after the tab is closed.");
   line.release("storage");
-  assert.equal(line.text(), "Cropped.");
-  line.say();
-  assert.equal(line.text(), "");
-
-  // The message was said before the state and has not been cleared since.
-  line.say("Cropped.");
-  line.hold("storage", "Too large.");
-  line.release("storage");
-  assert.equal(line.text(), "Cropped.");
-  line.say();
-
-  line.hold("storage", "Too large.");
-  line.hold("server", "No answer.");
-  assert.equal(line.text(), "No answer.");
+  assert.equal(line.state(), "The server has stopped.");
   line.release("server");
-  assert.equal(line.text(), "Too large.");
-});
-
-test("a state that is found or missed again does not write the line anew", () => {
-  const line = openLine();
-  line.release("storage");
-  assert.deepEqual(line.shown, []);
-  line.hold("storage", "Too large.");
-  line.hold("storage", "Too large.");
-  assert.deepEqual(line.shown, ["Too large."]);
+  assert.equal(line.state(), "");
 });

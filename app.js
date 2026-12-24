@@ -75,6 +75,7 @@ const {
   chooseFileButton,
   chooseBrowserFilesButton,
   appNotice,
+  padNotice,
   penSizeInput,
   penRangeControl,
   penThumbPreview,
@@ -129,6 +130,11 @@ const noticeLine = createNoticeLine({
   show(text) {
     appNotice.textContent = text;
     appNotice.hidden = !text;
+  },
+  // On the pad: the user looks there while drawing, and the panel may be off the screen.
+  showState(text) {
+    padNotice.textContent = text;
+    padNotice.hidden = !text;
   },
 });
 
@@ -253,14 +259,19 @@ let sessionRestored = false;
 // The picture of the last session until it is on the pad again or the user has opened another one.
 let awaitedPicture = null;
 
-function getStorageWarning({ reload, nextOpening }) {
-  if (reload === "failed") {
-    return "This drawing is too large for the browser to keep: after a reload its last changes will be missing.";
-  }
-  if (nextOpening === "failed") {
-    return "This drawing is too large for the browser to keep for the next time: once this tab is closed, its last changes will be missing.";
-  }
-  return "";
+// `stored` tells how many strokes the records hold that stay when the present drawing found no room:
+// not always all but the last ones, since a deleted drawing that was brought back is stored anew.
+function getStorageWarning({ reload, nextOpening }, strokes, countStored) {
+  if (reload !== "failed" && nextOpening !== "failed") return "";
+  const stored = countStored();
+  const [when, kept] = reload === "failed"
+    ? ["after a reload", stored.reload]
+    : ["once this tab is closed", stored.nextOpening];
+  let rest = `an earlier state of it will be there, with ${kept} strokes where there are ${strokes} now`;
+  if (kept === 0) rest = "nothing of it will be there";
+  // The strokes are all there, or as many: something else is missing, or cannot be told.
+  if (kept === strokes) rest = "its last changes will be missing";
+  return `This drawing is too large for the browser to keep: ${when} ${rest}.`;
 }
 
 // What a record tells of a picture: its file, the page and the place on the pad, where the scale is
@@ -296,7 +307,7 @@ function saveSession() {
       ? makePictureRecord({ item, page: state.pdfPage, place: pictureLayout.record })
       : awaitedPicture,
   });
-  const warning = getStorageWarning(outcome);
+  const warning = getStorageWarning(outcome, strokes.length, () => sessionStore.countStored());
   if (warning) noticeLine.hold("storage", warning);
   else noticeLine.release("storage");
 }
@@ -1543,7 +1554,8 @@ function updateSortButtons() {
 function renderFolder() {
   updateLibraryHeader({ isPdf: false });
   updateSortButtons();
-  if (folderChoice.isReading) {
+  // The list of a folder that is only read again stays, and with it the place the user is at in it.
+  if (folderChoice.isReadingAnother) {
     libraryRenderer.renderMessage("Scanning images...");
     return;
   }
