@@ -170,6 +170,47 @@ class FileLockTests(unittest.TestCase):
         self.assertTrue(self.path.exists())
 
     @needs_flock
+    def test_disk_without_locks_that_complains_about_closing_a_written_file_does_not_fail(self):
+        real_close = os.close
+
+        def close_like_such_a_disk(descriptor):
+            access = file_lock.fcntl.fcntl(descriptor, file_lock.fcntl.F_GETFL) & os.O_ACCMODE
+            real_close(descriptor)
+            if access != os.O_RDONLY:
+                raise OSError(errno.EIO, "Input/output error")
+
+        refused = OSError(errno.ENOLCK, "No locks available")
+        errors = StringIO()
+        with patch("file_lock.fcntl.flock", side_effect=refused), \
+                patch("file_lock.os.close", side_effect=close_like_such_a_disk), \
+                patch("sys.stderr", errors):
+            with hold(self.path) as lock:
+                self.assertFalse(lock.proves_death)
+        self.assertIn("closed with an error", errors.getvalue())
+        self.assertFalse(self.path.exists())
+
+    @needs_flock
+    def test_folder_gone_between_the_two_openings_is_told_to_the_caller(self):
+        real_open = os.open
+
+        def open_after_the_folder_went(path, flags, *rest):
+            if flags & os.O_ACCMODE != os.O_RDONLY:
+                raise FileNotFoundError(errno.ENOENT, "No such file or directory", str(path))
+            return real_open(path, flags, *rest)
+
+        refused = OSError(errno.EBADF, "Bad file descriptor")
+        opened_before = len(os.listdir("/proc/self/fd")) if os.path.isdir("/proc/self/fd") else None
+        with patch("file_lock.fcntl.flock", side_effect=refused), \
+                patch("file_lock.os.open", side_effect=open_after_the_folder_went):
+            with self.assertRaises(FileNotFoundError):
+                hold(self.path)
+        if opened_before is not None:
+            self.assertEqual(len(os.listdir("/proc/self/fd")), opened_before)
+        # The lock of the threads is free again.
+        with hold(self.path):
+            pass
+
+    @needs_flock
     def test_file_system_without_locks_keeps_only_threads_out_and_says_so(self):
         refused = OSError(errno.ENOLCK, "No locks available")
         with patch("file_lock.fcntl.flock", side_effect=refused):

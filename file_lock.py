@@ -103,10 +103,10 @@ def _take(path, wait):
                 if not is_locked or _is_still_named(descriptor, path):
                     return HeldLock(path, descriptor, thread_lock, made, is_locked)
             except BaseException:
-                os.close(descriptor)
+                _discard(descriptor, path)
                 raise
             # The former holder removed the file while this one waited for it.
-            os.close(descriptor)
+            _discard(descriptor, path)
     except BaseException:
         thread_lock.release()
         raise
@@ -122,6 +122,10 @@ def _thread_lock(path):
         return lock
 
 
+# What opening for writing answers when the file is another user's or the disk takes no writing.
+_NOT_WRITABLE = {errno.EACCES, errno.EPERM, errno.EROFS}
+
+
 def _open_and_lock(path, wait):
     """Return the descriptor of the lock file, whether this call has made the file, and whether
     the system holds the lock on it."""
@@ -133,22 +137,33 @@ def _open_and_lock(path, wait):
             return descriptor, is_new, True
         # Some file systems (NFS) lock for a single holder only a file opened for writing.
         try:
-            other, other_is_new = _open(path, os.O_RDWR)
-        except OSError:
-            # The file was left by another user, or the disk takes no writing: no lock here.
+            writable, is_made_now = _open(path, os.O_RDWR)
+        except OSError as error:
+            if error.errno not in _NOT_WRITABLE:
+                # A folder that is gone, a disk that fails: the caller has to know.
+                raise
             return descriptor, is_new, False
-        is_new = is_new or other_is_new
-        try:
-            if _lock_descriptor(other, wait):
-                descriptor, other = other, descriptor
-                return descriptor, is_new, True
-        finally:
-            # The one that is not used: without a lock the read-only descriptor is kept.
-            os.close(other)
-        return descriptor, is_new, False
     except BaseException:
-        os.close(descriptor)
+        _discard(descriptor, path)
         raise
+    try:
+        is_locked = _lock_descriptor(writable, wait)
+    except BaseException:
+        _discard(descriptor, path)
+        _discard(writable, path)
+        raise
+    # Without a lock the read-only descriptor is the one to keep.
+    kept, unused = (writable, descriptor) if is_locked else (descriptor, writable)
+    _discard(unused, path)
+    return kept, is_new or is_made_now, is_locked
+
+
+def _discard(descriptor, path):
+    """Close a descriptor that is not, or no longer, the lock: what the disk answers decides nothing."""
+    try:
+        os.close(descriptor)
+    except OSError as error:
+        print(f"The lock file {path} was closed with an error: {error}", file=sys.stderr)
 
 
 def _open(path, access):
