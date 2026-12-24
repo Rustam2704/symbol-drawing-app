@@ -813,6 +813,40 @@ test("moving the picture under another tab's drawing does not hide a stroke of a
   }
 });
 
+test("a tab that shows another tab's drawing does not put its earlier state of it over a later one", () => {
+  for (const kind of BROWSERS) {
+    const { shared, openTab } = browserOf(kind);
+    const drawer = openTab().openPage();
+    const strokes = drawOn(drawer, 100);
+    const guest = openTab().openPage();
+    load(guest);
+
+    // As long as the shared record is the version that the guest shows, what the guest changes
+    // besides the strokes is stored there under that version.
+    const shown = guest.store.write({ ...guest.session, penColor: "#111111" });
+    assert.equal(shown.nextOpening, "kept", kind);
+    assert.equal(recordOf(shared).penColor, "#111111", kind);
+    assert.equal(drawer.store.isBehind(), false, kind);
+
+    // The drawer moves the picture under its strokes: a later version without a new stroke.
+    drawer.store.write({ folder: "images", strokes, picture: pictureRecord("a.png", { offsetX: 77 }) });
+    const later = textOf(shared);
+    assert.equal(recordOf(shared).picture.offsetX, 77, kind);
+
+    const outdone = guest.store.write({ ...guest.session, penColor: "#222222" });
+    assert.deepEqual(outdone, { reload: "kept", nextOpening: "occupied" }, kind);
+    assert.equal(textOf(shared), later, kind);
+    assert.equal(recordOf(guest.view).penColor, "#222222", kind);
+    // The next opening shows the picture where the drawer left it.
+    assert.equal(openTab().openPage().session.picture.offsetX, 77, kind);
+
+    // A stroke of the guest is a drawing of its own again.
+    const drawn = guest.store.write({ ...guest.session, strokes: addStroke(guest.session.strokes, 200) });
+    assert.equal(drawn.nextOpening, "kept", kind);
+    assert.deepEqual(xOfStrokes(openTab().openPage().session), [100, 200], kind);
+  }
+});
+
 test("two pages that could not know of each other keep each its own drawing", (t) => {
   t.mock.method(console, "warn", () => {});
   const { shared, openTab } = firefox();

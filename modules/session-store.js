@@ -372,8 +372,8 @@ export function createSessionStore({
     // Answers separately whether the drawing outlives a reload and whether it is there the next
     // time the program is opened: "kept", "failed" (what was stored before is still there) or
     // "unavailable" (the browser allows no such storage). The next opening can also be
-    // "occupied": the shared record has another drawing or cannot be read, and the strokes here
-    // have not changed since.
+    // "occupied": the shared record has another drawing, a later state of this drawing that
+    // another tab has given it, or cannot be read, and the strokes here have not changed since.
     // `grounds` tells which pictures the strokes were drawn over: a list of { picture, strokes }.
     write({ strokes, grounds = [], ...others }) {
       const [own, shared] = storages();
@@ -389,6 +389,11 @@ export function createSessionStore({
       // and this page would never learn of their strokes.
       const drawer = readDrawer(readTexts()[1], revision);
       const isOfAnotherTab = drawer !== null && drawer.tab !== tab;
+      // That tab may have changed its drawing since it was read here without a new stroke (the
+      // place of a picture, a crop). Its record is then a later version than the one shown here,
+      // and what this page has would put the earlier state back under the name of the later one.
+      const isOutdone = isOfAnotherTab
+        && !(lineage !== null && drawer.page === lineage.page && drawer.sequence === lineage.sequence);
       // The same content keeps its lineage, so that a page which only loads changes no record.
       const isSameVersion = lineage !== null && (isOfAnotherTab || nextContent === content);
       let nextLineage = null;
@@ -399,7 +404,9 @@ export function createSessionStore({
       };
 
       const sharedLine = isOfAnotherTab ? drawer : nextLineage && { tab, ...nextLineage };
-      const nextOpening = writeShared(shared, makeRecord({ ...sharedLine }), isChanged);
+      const nextOpening = isOutdone
+        ? "occupied"
+        : writeShared(shared, makeRecord({ ...sharedLine }), isChanged);
       // The right to replace the shared record outlives a reload, too.
       const replaces = nextOpening === "failed" ? held.replaces : undefined;
       const reload = writeTab(own, makeRecord({ ...nextLineage, replaces }), nextOpening === "kept");
