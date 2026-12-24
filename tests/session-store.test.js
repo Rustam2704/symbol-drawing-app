@@ -393,6 +393,68 @@ test("a record written before there were revisions is read and continued", () =>
   assert.equal(recordOf(shared).strokes.length, 2);
 });
 
+test("a page is behind when a later page of its tab has stored anything", () => {
+  const { shared, openTab } = browser();
+  const { tab, store: first } = openTab();
+  assert.equal(first.isBehind(), false);
+  const strokes = addStroke();
+  first.write({ folder: "images", strokes });
+  assert.equal(first.isBehind(), false);
+
+  // Another tab writes only the shared record.
+  openTab().store.write({ folder: "images", strokes: addStroke(strokes, 200) });
+  assert.equal(first.isBehind(), false);
+
+  const { store: second, session } = openTab(tab);
+  assert.equal(second.isBehind(), false);
+  second.write({ folder: "images", strokes: addStroke(session.strokes, 300) });
+  assert.equal(second.isBehind(), false);
+  assert.equal(first.isBehind(), true);
+
+  // Having read the newer state, the first page continues it.
+  const { strokes: newest } = first.read();
+  assert.equal(newest.length, 2);
+  assert.equal(first.isBehind(), false);
+
+  // The same strokes, only the picture under them lies elsewhere.
+  const { revision } = recordOf(tab);
+  const moved = [{ picture: pictureRecord("a.png", { offsetX: 70 }), strokes: newest }];
+  first.write({ folder: "images", strokes: newest, grounds: moved });
+  assert.equal(recordOf(tab).revision, revision);
+  assert.equal(first.isBehind(), false);
+  assert.equal(second.isBehind(), true);
+  assert.equal(recordOf(shared).revision, revision);
+});
+
+test("a page is behind also when the later page found no room in the tab's storage", (t) => {
+  t.mock.method(console, "warn", () => {});
+  const { openTab } = browser();
+  const { tab, store: first } = openTab();
+  first.write(drawing());
+  const { store: second, session } = openTab(tab);
+  const accept = tab.setItem;
+  tab.setItem = refuse;
+
+  // The drawing is only in the shared record then, and the tab has none.
+  second.write({ folder: "images", strokes: addStroke(session.strokes) });
+  assert.equal(tab.values.size, 0);
+  assert.equal(second.isBehind(), false);
+  assert.equal(first.isBehind(), true);
+
+  tab.setItem = accept;
+  assert.equal(first.read().strokes.length, 2);
+  assert.equal(first.isBehind(), false);
+});
+
+test("a page is not behind a storage that cannot be read", () => {
+  const { tab, store } = browser().openTab();
+  store.write(drawing());
+  tab.getItem = refuse;
+  assert.equal(store.isBehind(), false);
+  assert.equal(createSessionStore({ getStorages: () => [undefined, undefined] }).isBehind(), false);
+  assert.equal(createSessionStore({ getStorages: refuse }).isBehind(), false);
+});
+
 test("forbidden storage does not stop the application", () => {
   const forbidden = createSessionStore({
     getStorages() {

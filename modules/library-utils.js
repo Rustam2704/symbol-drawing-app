@@ -36,10 +36,12 @@ export function isSameFile(first, second) {
 }
 
 // The address changes with the contents, so the browser never shows an earlier state of a file.
+// The version is the server's own: it sends no other bytes under it. A file without one is asked
+// for as it is now.
 export function createVersionedFileUrl(item) {
-  if (item.source === "browser") return item.url;
+  if (item.source === "browser" || !item.version) return item.url;
   const separator = item.url.includes("?") ? "&" : "?";
-  return `${item.url}${separator}v=${encodeURIComponent(item.version || `${item.mtime || 0}-${item.size || 0}`)}`;
+  return `${item.url}${separator}v=${encodeURIComponent(item.version)}`;
 }
 
 export function sortLibraryItems(items, sortMode) {

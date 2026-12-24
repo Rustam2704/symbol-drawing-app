@@ -148,6 +148,9 @@ export function createSessionStore({
   // may replace is known by. The last two differ only while a change of the strokes has not found
   // room in the shared storage.
   let held;
+  // The whole record of the tab as this store read or wrote it last, null when there was none. All
+  // pages of the tab continue this one record, so another text there was written by a later page.
+  let tabRecord = null;
   forget();
 
   function forget() {
@@ -209,12 +212,14 @@ export function createSessionStore({
     if (!storage) return "unavailable";
     try {
       storage.setItem(KEY, text);
+      tabRecord = text;
       return "kept";
     } catch (error) {
       console.warn("The drawing could not be stored for this tab.", error);
       if (!isShared) return "failed";
       // A reload then finds the shared record, and not an earlier state of the drawing here.
       storage.removeItem(KEY);
+      tabRecord = null;
       return "kept";
     }
   }
@@ -222,9 +227,12 @@ export function createSessionStore({
   return {
     read() {
       forget();
-      for (const storage of storages()) {
+      tabRecord = null;
+      for (const [index, storage] of storages().entries()) {
         try {
-          const saved = JSON.parse(storage?.getItem(KEY) || "null");
+          const text = storage?.getItem(KEY) ?? null;
+          if (index === 0) tabRecord = text;
+          const saved = JSON.parse(text || "null");
           if (saved?.format !== FORMAT) continue;
           const session = readSession(saved);
           remember(saved, session.strokes);
@@ -234,6 +242,18 @@ export function createSessionStore({
         }
       }
       return null;
+    },
+
+    // Whether another page of this tab has stored its state since this store read or wrote the
+    // tab's record: what is held here is then an earlier state, and writing it would undo that one.
+    isBehind() {
+      const [tab] = storages();
+      try {
+        return Boolean(tab) && tab.getItem(KEY) !== tabRecord;
+      } catch {
+        // Nothing can be read there, so there is nothing newer to begin from.
+        return false;
+      }
     },
 
     // Answers separately whether the drawing outlives a reload and whether it is there the next

@@ -25,6 +25,7 @@ from server_library import (
     resolve_named_file,
     resolve_selected_library_file,
     save_cropped_image,
+    version_of,
 )
 from symbol_library import (
     FONT_SOURCES,
@@ -336,14 +337,20 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
             return
 
         with handle:
-            size = os.fstat(handle.fileno()).st_size
+            # Of the open file: the name may belong to another one by now.
+            status = os.fstat(handle.fileno())
+            # The address of a listed file carries its version. The page takes the answer for that
+            # version and keeps it, so other bytes are never sent under it.
+            version = query.get("v", [""])[0]
+            if version and version != version_of(status):
+                message = "The file was changed after the list was read. Press Refresh and open it again."
+                self.send_json(409, {"ok": False, "changed": True, "error": message})
+                return
             self.content_policy = file_policy(file_path)
             self.send_response(200)
             self.send_header("Content-Type", mimetypes.guess_type(file_path.name)[0] or "application/octet-stream")
-            # The address of a listed file carries its version, so the answer can be kept.
-            versioned = bool(query.get("v", [""])[0])
-            self.send_header("Cache-Control", "private, max-age=31536000" if versioned else "no-cache")
-            self.send_header("Content-Length", str(size))
+            self.send_header("Cache-Control", "private, max-age=31536000" if version else "no-cache")
+            self.send_header("Content-Length", str(status.st_size))
             self.end_headers()
             try:
                 shutil.copyfileobj(handle, self.wfile)

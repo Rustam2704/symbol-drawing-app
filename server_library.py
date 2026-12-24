@@ -90,10 +90,14 @@ def resolve_selected_library_file(raw_path):
     return file_path
 
 
+def version_of(status):
+    """The version in the answer of a stat call, for a name or for an open file."""
+    return f"{status.st_mtime_ns:x}-{status.st_size:x}-{status.st_ino:x}"
+
+
 def file_version(path):
     """Changes whenever the bytes under this name may have changed, even if the date is kept."""
-    stat = path.stat()
-    return f"{stat.st_mtime_ns:x}-{stat.st_size:x}-{stat.st_ino:x}"
+    return version_of(path.stat())
 
 
 def file_url(folder, name):

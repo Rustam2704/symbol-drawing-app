@@ -1005,6 +1005,37 @@ class ServerTests(unittest.TestCase):
             # Anybody can write a link, so a link opens only the program's own sets.
             self.assertEqual(self.request(f"{address}&from=link")[0], 400)
 
+    def test_file_is_sent_only_under_its_own_version(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory).resolve()
+            image = folder / "symbol.png"
+            image.write_bytes(b"listed")
+            listed = json.loads(self.request(f"/api/images?dir={quote(str(folder))}")[2])["items"][0]
+            address = f"{listed['url']}&v={quote(listed['version'])}"
+
+            status, headers, body = self.request(address)
+            self.assertEqual((status, body), (200, b"listed"))
+            self.assertIn("max-age", headers.get("Cache-Control"))
+
+            # Another program saves the picture: under a new file, as most do, and with the old date.
+            replacement = folder / "symbol.tmp"
+            replacement.write_bytes(b"edited")
+            os.utime(replacement, ns=(image.stat().st_atime_ns, image.stat().st_mtime_ns))
+            os.replace(replacement, image)
+            status, headers, body = self.request(address)
+            refusal = json.loads(body)
+            self.assertEqual(status, 409)
+            self.assertEqual(headers.get("Cache-Control"), "no-store")
+            self.assertEqual((refusal["ok"], refusal["changed"]), (False, True))
+            self.assertIn("changed after the list was read", refusal["error"])
+
+            status, headers, body = self.request(listed["url"])
+            self.assertEqual((status, body), (200, b"edited"))
+            self.assertEqual(headers.get("Cache-Control"), "no-cache")
+            status, headers, body = self.request(f"{listed['url']}&v={quote(file_version(image))}")
+            self.assertEqual((status, body), (200, b"edited"))
+            self.assertIn("max-age", headers.get("Cache-Control"))
+
     def test_pictures_are_served_without_the_rights_of_a_page(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
@@ -1015,9 +1046,6 @@ class ServerTests(unittest.TestCase):
             status, headers, body = self.request(f"{address}&name=symbol.svg")
             self.assertEqual((status, body), (200, b"<svg/>"))
             self.assertIn("sandbox", headers.get("Content-Security-Policy"))
-            self.assertEqual(headers.get("Cache-Control"), "no-cache")
-            _, headers, _ = self.request(f"{address}&name=symbol.svg&v=1f-3-a")
-            self.assertIn("max-age", headers.get("Cache-Control"))
             self.assertEqual(self.request(f"{address}&name=notes.txt")[0], 404)
 
     def test_crop_request_names_the_state_it_was_made_from(self):

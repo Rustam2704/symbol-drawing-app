@@ -43,6 +43,7 @@ import { createLibraryApi, isServerAbsent } from "./modules/library-api.js";
 import { createLibraryPanel } from "./modules/library-panel.js";
 import { createLibraryRenderer } from "./modules/library-renderer.js";
 import { createMediaLoader } from "./modules/media-loader.js";
+import { createNoticeLine } from "./modules/notice-line.js";
 import { createImageCropService } from "./modules/image-crop-service.js";
 import { createKeyboardShortcutHandler } from "./modules/keyboard-shortcuts.js";
 import { createPdfService } from "./modules/pdf-service.js";
@@ -122,19 +123,12 @@ function reportError(error) {
   window.alert(getErrorMessage(error));
 }
 
-// The line has one message at a time, the latest. `reason` names a state that the message tells of.
-let noticeReason = null;
-
-function showNotice(message = "", reason = null) {
-  noticeReason = message ? reason : null;
-  appNotice.textContent = message;
-  appNotice.hidden = !message;
-}
-
-// To be called when the state is over. A later message of another kind stays.
-function withdrawNotice(reason) {
-  if (noticeReason === reason) showNotice();
-}
+const noticeLine = createNoticeLine({
+  show(text) {
+    appNotice.textContent = text;
+    appNotice.hidden = !text;
+  },
+});
 
 const GAUNTLET_FRAME_SIZE = 80;
 const GAUNTLET_FRAME_COUNT = 48;
@@ -246,7 +240,6 @@ const folderChoice = createFolderChoice({
 let sessionRestored = false;
 // The picture of the last session until it is on the pad again or the user has opened another one.
 let awaitedPicture = null;
-let storageWarning = "";
 
 function getStorageWarning({ reload, nextOpening }) {
   if (reload === "failed") {
@@ -292,9 +285,8 @@ function saveSession() {
       : awaitedPicture,
   });
   const warning = getStorageWarning(outcome);
-  if (!warning) withdrawNotice("storage");
-  else if (warning !== storageWarning) showNotice(warning, "storage");
-  storageWarning = warning;
+  if (warning) noticeLine.hold("storage", warning);
+  else noticeLine.release("storage");
 }
 
 function recordHistory(kind) {
@@ -926,7 +918,7 @@ const folderPathField = createFolderPathField({
   getFolder: () => folderChoice.wanted,
   shorten: shortenFolderPath,
   onChoose(folder) {
-    showNotice();
+    noticeLine.say();
     openFolder({ folder });
   },
 });
@@ -1126,7 +1118,7 @@ function setPdfDocument(documentProxy = null, pageCount = 0, pageNumber = 1) {
 
 async function chooseFileFromServer() {
   chooseFileButton.disabled = true;
-  showNotice();
+  noticeLine.say();
 
   try {
     const payload = await libraryApi.selectFile({
@@ -1140,7 +1132,7 @@ async function chooseFileFromServer() {
 
     await Promise.all([openFolder({ folder: payload.folder }), loadLibraryItem(payload.item)]);
   } catch (error) {
-    showNotice(getErrorMessage(error));
+    noticeLine.say(getErrorMessage(error));
   } finally {
     chooseFileButton.disabled = false;
   }
@@ -1149,7 +1141,7 @@ async function chooseFileFromServer() {
 // The button stays usable while the browser's own window is open: some systems never report
 // that it was closed.
 async function chooseFromBrowser(choose) {
-  showNotice();
+  noticeLine.say();
   try {
     if (await choose()) await openFolder();
   } catch (error) {
@@ -1225,34 +1217,71 @@ function choosePicture() {
   return { ...padRequestGate.begin(), showPages: libraryPanel.expectPages() };
 }
 
+async function openItem(item, choice, saved) {
+  if (item.type === "pdf" && state.pdfDocument && isSameFile(item, state.sourceItem)) {
+    // Already open: there is nothing to load, and the page where the user was is shown anew.
+    choice.showPages();
+    applyLoadedBackground(state.backgroundImage, item);
+    return;
+  }
+
+  if (item.type === "pdf") {
+    const buffer = await readItemBuffer(item);
+    if (!choice.isCurrent()) return;
+    const pdf = await pdfService.readBuffer(buffer, saved?.page, { signal: choice.signal });
+    if (!choice.isCurrent()) {
+      pdfService.disposeDocument(pdf.documentProxy);
+      return;
+    }
+    setPdfDocument(pdf.documentProxy, pdf.pageCount, pdf.pageNumber);
+    choice.showPages();
+    applyLoadedBackground(pdf.image, item, saved?.place);
+    return;
+  }
+
+  const image = await readItemImage(item);
+  if (!choice.isCurrent()) return;
+  setPdfDocument();
+  libraryPanel.closePages();
+  applyLoadedBackground(image, item, saved?.place);
+}
+
+function findFile(items, { name, folder, type }) {
+  return items.find((item) => item.name === name && item.folder === folder && item.type === type);
+}
+
+// The server refuses a file that is not the listed one any more. Answers what lies under its name
+// now, if that is another state of the file. The list that has the file is out of date, too, and is
+// read again; a list of another folder stays, and the folder of the file is only looked into.
+async function findChangedFile(item, choice) {
+  let found;
+  try {
+    const isListed = !folderChoice.isReading && Boolean(findFile(state.libraryItems, item));
+    if (isListed && await readFolder() !== "replaced") {
+      found = findFile(state.libraryItems, item);
+    } else {
+      found = findFile((await libraryApi.listImages(item.folder, { signal: choice.signal })).items, item);
+    }
+  } catch (error) {
+    if (choice.isCurrent()) console.warn("The folder of a file that did not load could not be read.", error);
+  }
+  return found && found.version !== item.version ? found : null;
+}
+
 async function loadLibraryItem(item, { choice = choosePicture(), saved = null } = {}) {
   try {
-    if (item.type === "pdf" && state.pdfDocument && isSameFile(item, state.sourceItem)) {
-      // Already open: back to its pages, at the page where the user was.
-      choice.showPages();
-      return;
+    try {
+      await openItem(item, choice, saved);
+    } catch (error) {
+      // An AbortError is the user's own answer, such as a closed password question.
+      const mayBeChanged = item.source !== "browser" && error.name !== "AbortError" && choice.isCurrent();
+      const changed = mayBeChanged ? await findChangedFile(item, choice) : null;
+      if (!changed || !choice.isCurrent()) throw error;
+      // The place was chosen on the file as it was then.
+      await openItem(changed, choice, saved && { ...saved, place: null });
     }
-
-    if (item.type === "pdf") {
-      const buffer = await readItemBuffer(item);
-      if (!choice.isCurrent()) return;
-      const pdf = await pdfService.readBuffer(buffer, saved?.page, { signal: choice.signal });
-      if (!choice.isCurrent()) {
-        pdfService.disposeDocument(pdf.documentProxy);
-        return;
-      }
-      setPdfDocument(pdf.documentProxy, pdf.pageCount, pdf.pageNumber);
-      choice.showPages();
-      applyLoadedBackground(pdf.image, item, saved?.place);
-      return;
-    }
-
-    const image = await readItemImage(item);
-    if (!choice.isCurrent()) return;
-    setPdfDocument();
-    libraryPanel.closePages();
-    applyLoadedBackground(image, item, saved?.place);
   } catch (error) {
+    // `item` is still the file that was asked for: a replacement is given up under its own name.
     if (!choice.isCurrent()) return;
     if (isSameFile(item, state.replacement)) {
       removePicture();
@@ -1274,17 +1303,10 @@ async function setPdfPage(pageNumber) {
   // The latest choice counts, also when it is the page that is still shown.
   const request = padRequestGate.begin();
   try {
-    if (!state.showBackground) {
-      state.showBackground = true;
-      updateToggleButtons();
-      drawBackgroundLayer();
-    }
     const nextPage = Math.min(Math.max(Number(pageNumber) || 1, 1), state.pdfPageCount);
-    if (nextPage === state.pdfPage) {
-      return;
-    }
-
-    const image = await pdfService.renderPage(state.pdfDocument, nextPage, { signal: request.signal });
+    const image = nextPage === state.pdfPage
+      ? state.backgroundImage
+      : await pdfService.renderPage(state.pdfDocument, nextPage, { signal: request.signal });
     if (!request.isCurrent()) return;
     state.pdfPage = nextPage;
     applyLoadedBackground(image, state.sourceItem);
@@ -1462,7 +1484,7 @@ async function saveFileCrop() {
     // Also a dialog that was closed and opened again meanwhile: its file has been replaced, too.
     if (isSameFile(fileCropState.job?.item, job.item)) fileCropDialog.close();
     const [archiveFolder, archiveName] = saved.archivedPath.split(/[\\/]/).slice(-2);
-    showNotice(
+    noticeLine.say(
       `Cropped. The original is kept in the folder ${archiveFolder} as ${archiveName}.`
       + (saved.leftover ? ` ${saved.leftover} is in use and could not be removed.` : ""),
     );
@@ -1563,7 +1585,7 @@ async function readFolder(choice) {
     state.serverAnswered ||= !isBrowser;
     state.libraryItems = result.items;
     updateFolderDisplay();
-    if (isBrowser && !result.writable) showNotice(READ_ONLY_MESSAGE);
+    if (isBrowser && !result.writable) noticeLine.say(READ_ONLY_MESSAGE);
     saveSession();
     return "read";
   } catch (error) {
@@ -1573,7 +1595,7 @@ async function readFolder(choice) {
       // The page is open without the program's server, as on the public site.
       setFileSource("browser");
     } else {
-      showNotice(getErrorMessage(error));
+      noticeLine.say(getErrorMessage(error));
     }
     updateFolderDisplay();
     return "failed";
@@ -1701,7 +1723,7 @@ chooseFileButton.addEventListener("click", () => {
 chooseBrowserFilesButton.addEventListener("click", () => chooseFromBrowser(browserFiles.chooseFiles));
 
 refreshLibraryButton.addEventListener("click", () => {
-  showNotice();
+  noticeLine.say();
   if (state.fileSource === "browser" && !browserFiles.canRescan()) chooseFromBrowser(browserFiles.chooseFolder);
   else openFolder();
 });
@@ -1716,7 +1738,7 @@ document.addEventListener("drop", (event) => {
   event.preventDefault();
   if (cropDialog.open || fileCropDialog.open) return;
   const file = files.find(isSupportedFile);
-  showNotice(file ? "" : "Only pictures and PDF files can be opened.");
+  noticeLine.say(file ? "" : "Only pictures and PDF files can be opened.");
   if (file) loadLibraryItem(browserFiles.makeSingleItem(file));
 });
 
@@ -1936,12 +1958,9 @@ async function openFirstFolder(session) {
 async function restorePicture(saved, choice) {
   try {
     if (!saved || state.fileSource !== "local") return;
-    const findIn = (items) => items.find((item) => (
-      item.name === saved.name && item.folder === saved.folder && item.type === saved.type
-    ));
-    let item = findIn(state.libraryItems);
+    let item = findFile(state.libraryItems, saved);
     try {
-      item ||= findIn((await libraryApi.listImages(saved.folder, { signal: choice.signal })).items);
+      item ||= findFile((await libraryApi.listImages(saved.folder, { signal: choice.signal })).items, saved);
     } catch (error) {
       if (!choice.isCurrent()) return;
       if (!isServerAbsent(error)) awaitedPicture = null;
@@ -1963,6 +1982,15 @@ async function restorePicture(saved, choice) {
     choice.end();
   }
 }
+
+// The browser may keep a page that was left and bring it back as it was. If another page of this tab
+// has continued the drawing since then, the page begins anew from what is stored.
+window.addEventListener("pageshow", (event) => {
+  if (!event.persisted || !sessionStore.isBehind()) return;
+  // This page may still run for a moment, and nothing it does then may be stored.
+  sessionRestored = false;
+  window.location.reload();
+});
 
 setFileSource("local");
 setTheme(state.theme);

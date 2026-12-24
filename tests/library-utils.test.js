@@ -20,7 +20,7 @@ test("the address of a file changes with its contents", () => {
   const item = { url: "/api/file?name=symbol.png", version: "1f-3-a", mtime: 2, size: 3 };
   assert.equal(createVersionedFileUrl(item), "/api/file?name=symbol.png&v=1f-3-a");
   assert.equal(createVersionedFileUrl({ ...item, version: "20-3-b" }), "/api/file?name=symbol.png&v=20-3-b");
-  assert.equal(createVersionedFileUrl({ url: "/images/symbol.png", mtime: 2, size: 3 }), "/images/symbol.png?v=2-3");
+  assert.equal(createVersionedFileUrl({ url: "/images/symbol.png", mtime: 2, size: 3 }), "/images/symbol.png");
   assert.equal(createVersionedFileUrl({ ...item, source: "browser", url: "blob:1" }), "blob:1");
 });
 
