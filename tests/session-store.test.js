@@ -653,3 +653,52 @@ test("forbidden storage does not stop the application", () => {
   assert.deepEqual(forbidden.write(drawing()), { reload: "unavailable", nextOpening: "unavailable" });
   assert.equal(forbidden.read(), null);
 });
+
+test("the same strokes under a newer revision are another tab's record and stay", () => {
+  const { shared, openTab } = browser();
+  const first = openTab();
+  first.store.write(drawing());
+  // The other tab draws one more stroke, undoes it and goes on to another folder.
+  const second = openTab();
+  second.store.write({ folder: "images", strokes: addStroke(second.session.strokes) });
+  second.store.write({ folder: "later", strokes: second.session.strokes });
+
+  assert.equal(first.store.write(drawing()).nextOpening, "occupied");
+  assert.equal(recordOf(shared).folder, "later");
+});
+
+test("a page whose tab record cannot be read is not behind it", () => {
+  for (const unreadable of ["{", '{"format":2,"strokes":[]}']) {
+    const { openTab } = browser();
+    const tab = memoryStorage();
+    tab.setItem("symbolPracticeSession", unreadable);
+    assert.equal(openTab(tab).store.isBehind(), false);
+  }
+});
+
+test("a stroke of no known kind, without a width or with a broken point is left out", (t) => {
+  t.mock.method(console, "warn", () => {});
+  const good = recordOfStroke();
+  for (const damaged of [
+    { ...good, type: "spray" },
+    { ...good, size: 0 },
+    { ...good, size: null },
+    { ...good, points: ["x", 203, 0, 500] },
+    { ...good, points: [105, 203, "x", 500] },
+  ]) {
+    const { shared, openTab } = browser();
+    shared.setItem("symbolPracticeSession", JSON.stringify({ format: 1, folder: "images", strokes: [good, damaged] }));
+    assert.equal(openTab().session.strokes.length, 1, JSON.stringify(damaged));
+  }
+});
+
+test("a picture of no known kind and a crop without an area are not restored", () => {
+  const { openTab } = browser();
+  const { store } = openTab();
+  store.write({ ...drawing(), picture: pictureRecord("a.png", { type: "video" }) });
+  assert.equal(openTab().session.picture, null);
+  for (const crop of [{ x: 0, y: 0, width: 0, height: 10 }, { x: 0, y: 0, width: 10, height: -1 }, { x: 0 }]) {
+    store.write({ ...drawing(), picture: pictureRecord("a.png", { crop }) });
+    assert.equal(store.read().picture.crop, null);
+  }
+});
