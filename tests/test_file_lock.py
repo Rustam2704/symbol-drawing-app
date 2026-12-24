@@ -33,6 +33,7 @@ class FileLockTests(unittest.TestCase):
         thread = Thread(target=run, daemon=True)
         thread.start()
         self.addCleanup(thread.join, 5)
+        self.helper = thread
         return taken
 
     def test_two_threads_exclude_each_other(self):
@@ -220,6 +221,9 @@ class FileLockTests(unittest.TestCase):
                 taken = self.hold_in_thread()
                 self.assertFalse(taken.wait(0.2))
             self.assertTrue(taken.wait(5))
+            # The helper removes the file it has made when it lets go: only then is a file here
+            # one that this test has put.
+            self.helper.join(5)
             # The file may be in use by another program.
             self.path.write_bytes(b"")
             with hold(self.path):
