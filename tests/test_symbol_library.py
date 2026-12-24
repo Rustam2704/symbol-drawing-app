@@ -1,11 +1,14 @@
 import errno
 import json
+import os
 import re
 import shutil
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
-from unittest.mock import patch
+from threading import Thread
+from unittest.mock import Mock, patch
 
 import file_lock
 import symbol_library
@@ -116,6 +119,12 @@ class StudySetTests(unittest.TestCase):
         foreign.mkdir()
         (foreign / "manifest.json").write_text('{"name": "x"}', encoding="utf-8")
         shutil.copytree(folder, self.sets / "bad-\udcff")
+        for number in ("NaN", "Infinity"):
+            # Python reads and writes them, but the page could not read an answer with one.
+            shutil.copytree(folder, self.sets / number)
+            manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+            manifest["fonts"] = [float(number)]
+            (self.sets / number / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
         self.assertEqual(symbol_library.list_study_sets(), [symbol_library.describe_study_set(folder)])
 
     def test_unfinished_sets_are_discarded_and_finished_ones_stay(self):
@@ -167,6 +176,41 @@ class StudySetTests(unittest.TestCase):
         self.assertTrue((folder / "makemeahanzi" / "001-你-U+04F60.svg").is_file())
         self.assertEqual([path.name for path in self.sets.iterdir()], ["Lesson"])
 
+    def test_set_gets_its_name_only_when_its_files_are_on_the_disk(self):
+        steps = []
+        fsync, rename = os.fsync, os.rename
+
+        def flush(descriptor):
+            fsync(descriptor)
+            steps.append(os.fstat(descriptor).st_ino)
+
+        def publish(source, target):
+            rename(source, target)
+            steps.append("rename")
+
+        with patch("os.fsync", side_effect=flush), patch("os.rename", side_effect=publish):
+            folder, _ = self.generate("你")
+        named = steps.index("rename")
+        for path in (folder, *folder.rglob("*")):
+            with self.subTest(path=path.name):
+                self.assertIn(path.stat().st_ino, steps[:named])
+        self.assertEqual(steps[named + 1:], [self.sets.stat().st_ino])
+
+    def test_set_that_cannot_be_flushed_leaves_nothing_behind(self):
+        fsync = os.fsync
+        # A picture, the folder of the font, the manifest, the folder of the set, all the sets.
+        for failing in range(5):
+            answers = [fsync] * 5
+            answers[failing] = Mock(side_effect=OSError(errno.EIO, "Input/output error"))
+            answers = iter(answers)
+            with (
+                self.subTest(failing=failing),
+                patch("os.fsync", side_effect=lambda descriptor: next(answers)(descriptor)),
+                self.assertRaisesRegex(OSError, "Input/output error"),
+            ):
+                self.generate("你")
+            self.assertEqual(list(self.sets.iterdir()), [])
+
     def test_sets_behind_a_link_are_opened_by_either_path(self):
         target = self.sets.with_name("elsewhere")
         target.mkdir()
@@ -194,6 +238,94 @@ class StudySetTests(unittest.TestCase):
             ranges.append((int(first, 16), int(last or first, 16)))
         self.assertEqual(tuple(ranges), symbol_library.CHINESE_RANGES)
         self.assertIn('normalize("NFKC")', script)
+
+
+def png_part(kind, data):
+    return len(data).to_bytes(4, "big") + kind + data + zlib.crc32(kind + data).to_bytes(4, "big")
+
+
+class SymbolCacheTests(unittest.TestCase):
+    header = png_part(b"IHDR", bytes((0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0)))
+    png = b"\x89PNG\r\n\x1a\n" + header + png_part(b"IDAT", zlib.compress(b"\0\0")) + png_part(b"IEND", b"")
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        font = Path(directory.name) / "font.ttf"
+        font.write_bytes(b"font")
+        self.folder = Path(directory.name) / "cache" / "font"
+        self.folder.mkdir(parents=True)
+        self.picture = self.folder / "U+04F60.c.png"
+        self.leftover = self.folder / f".U+04F60.c.png.{'0' * 32}.tmp"
+        self.draw = Mock()
+        self.draw.return_value.save = lambda target, *_args, **_options: target.write(self.png)
+        for patcher in (
+            patch.object(symbol_library, "SYMBOL_CACHE", self.folder.parent),
+            patch.dict(symbol_library.FONT_SOURCES, {"font": {"label": "Font", "kind": "font", "path": font}}),
+            patch.object(symbol_library, "_draw_symbol", self.draw),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def render(self):
+        return symbol_library._render_font_png("font", "你")
+
+    def names(self):
+        return sorted(path.name for path in self.folder.iterdir())
+
+    def test_only_a_complete_picture_is_taken_from_the_cache(self):
+        with_a_hole = self.png[:45] + bytes(4) + self.png[49:]
+        for damaged in (None, b"", b"not a picture", self.png[:8], self.png[:-12], self.png[:-1], with_a_hole):
+            with self.subTest(damaged=damaged):
+                self.picture.unlink(missing_ok=True)
+                if damaged is not None:
+                    self.picture.write_bytes(damaged)
+                self.draw.reset_mock()
+                for _ in range(2):
+                    self.assertEqual(self.render(), self.picture)
+                self.draw.assert_called_once()
+                self.assertEqual(self.picture.read_bytes(), self.png)
+                self.assertEqual(self.names(), [self.picture.name])
+
+    def test_picture_is_flushed_before_it_gets_its_name(self):
+        steps = Mock()
+        steps.fsync.side_effect, steps.replace.side_effect = os.fsync, os.replace
+        with patch("os.fsync", steps.fsync), patch("os.replace", steps.replace):
+            self.render()
+        self.assertEqual([call[0] for call in steps.mock_calls], ["fsync", "replace"])
+
+        self.picture.unlink()
+        with patch("os.fsync", side_effect=OSError(errno.ENOSPC, "No space left")):
+            with self.assertRaisesRegex(OSError, "No space left"):
+                self.render()
+        self.assertEqual(self.names(), [])
+
+    def test_next_picture_removes_what_a_killed_server_left(self):
+        self.leftover.write_bytes(b"half a picture")
+        (self.folder / ".mine.tmp").write_bytes(b"not made here")
+        self.render()
+        self.assertEqual(self.names(), [".mine.tmp", self.picture.name])
+
+    @unittest.skipIf(file_lock.fcntl is None, "the system has no flock")
+    def test_picture_that_another_program_is_writing_is_not_removed(self):
+        self.leftover.write_bytes(b"being written")
+        render = Thread(target=self.render)
+        with open(self.folder / ".render-lock", "wb") as other_program:
+            file_lock.fcntl.flock(other_program, file_lock.fcntl.LOCK_EX)
+            render.start()
+            render.join(0.3)
+            self.assertTrue(render.is_alive())
+            self.assertTrue(self.leftover.exists())
+        render.join(5)
+        self.assertEqual(self.names(), [self.picture.name])
+
+        # Where the system has no locks, nobody can tell whether the other program is alive.
+        self.leftover.write_bytes(b"being written")
+        self.picture.unlink()
+        with patch("file_lock.fcntl.flock", side_effect=OSError(errno.ENOLCK, "No locks available")):
+            self.render()
+        self.assertTrue(self.leftover.exists())
+        self.assertEqual(self.picture.read_bytes(), self.png)
 
 
 if __name__ == "__main__":

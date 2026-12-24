@@ -1,3 +1,4 @@
+import errno
 import json
 import os
 import re
@@ -5,6 +6,7 @@ import shutil
 import sys
 import time
 import unicodedata
+import zlib
 from pathlib import Path
 from uuid import uuid4
 
@@ -43,6 +45,16 @@ _windows_reserved = re.compile(r"[<>:\"/\\|?*\x00-\x1f]")
 # Windows drops dots and spaces at the end of a name.
 _plain_name = re.compile(r"(?![. ]*\Z)[^/\\:\x00]+")
 _building_prefix = ".building-"
+
+# In the folder of a font in the cache: held while a picture is written there.
+_CACHE_LOCK = ".render-lock"
+_unfinished_picture_name = re.compile(r"\.U\+[0-9A-F]{5,6}(\.c)?\.png\.[0-9a-f]{32}\.tmp")
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+# What systems answer where a folder cannot be opened (Windows, a folder without the right to
+# list it) or has no flush of its own (some network and foreign file systems).
+_NO_FOLDER_OPEN = {errno.EACCES, errno.EPERM, errno.EISDIR}
+_NO_FOLDER_FLUSH = {errno.EINVAL, errno.EBADF, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
 
 
 # The one definition of a Chinese character. generate.js counts by a copy of these ranges.
@@ -94,6 +106,39 @@ def safe_set_name(raw_name):
     return name
 
 
+def flush_folder(folder):
+    """Return when the names in the folder, those given and those removed, survive a power cut.
+
+    Where a folder cannot be flushed at all there is nothing better to do than to go on: its
+    names reach the disk when the system decides. An error of the disk itself is raised.
+    """
+    try:
+        descriptor = os.open(folder, os.O_RDONLY)
+    except OSError as error:
+        if error.errno in _NO_FOLDER_OPEN:
+            return
+        raise
+    try:
+        os.fsync(descriptor)
+    except OSError as error:
+        if error.errno not in _NO_FOLDER_FLUSH:
+            raise
+    finally:
+        os.close(descriptor)
+
+
+def _flush_tree(folder):
+    """Flush every file and folder that a finished build consists of."""
+    for path in folder.iterdir():
+        if path.is_dir():
+            _flush_tree(path)
+            continue
+        # For writing, though nothing is written: Windows flushes no file opened for reading.
+        with path.open("r+b") as file:
+            os.fsync(file.fileno())
+    flush_folder(folder)
+
+
 def publish_set_folder(building, base):
     """Give the finished set its name; a set of the same name is never touched."""
     revision = 1
@@ -107,11 +152,19 @@ def publish_set_folder(building, base):
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         manifest["name"] = name
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        # Before the name: a power cut must not leave a set with a name and empty files.
+        _flush_tree(building)
         try:
             os.rename(building, candidate)
         except OSError:
             if candidate.exists():
                 continue
+            raise
+        try:
+            flush_folder(STUDY_SETS)
+        except OSError:
+            # Unfinished again, so that the builder removes it like any other set that failed.
+            os.rename(candidate, building)
             raise
         return candidate, manifest
 
@@ -212,6 +265,58 @@ def _font_has_glyph(font_key, font, character):
     return any(pixels) and (size, pixels) != _missing_glyphs[font_key]
 
 
+def _is_complete_png(path):
+    """Whether the file is a PNG with all its bytes as they were written.
+
+    The sums of all parts are compared: a file cut short or with a hole in the middle can still
+    begin and end like a PNG. The pictures are small and are read whole to be copied anyway.
+    """
+    try:
+        content = path.read_bytes()
+    except OSError:
+        return False
+    if not content.startswith(_PNG_SIGNATURE):
+        return False
+    start = len(_PNG_SIGNATURE)
+    while start < len(content):
+        # A part: length of the data (4 bytes), type (4), data, sum of the type and the data (4).
+        end = start + 8 + int.from_bytes(content[start:start + 4], "big")
+        if content[end:end + 4] != zlib.crc32(content[start + 4:end]).to_bytes(4, "big"):
+            return False
+        if content[start + 4:start + 8] == b"IEND":
+            return True
+        start = end + 4
+    return False
+
+
+def _discard_unfinished_pictures(cache_dir):
+    """Remove what killed servers have left in the cache; only under a lock that proves it."""
+    try:
+        for path in cache_dir.iterdir():
+            if _unfinished_picture_name.fullmatch(path.name):
+                path.unlink(missing_ok=True)
+    except OSError as error:
+        # Leftover files are no reason not to draw a symbol; the next one tries again.
+        print(f"Cannot remove the unfinished pictures in {cache_dir}: {error}", file=sys.stderr)
+
+
+def _store_picture(image, output):
+    """Put a picture into the cache; whatever interrupts this, no part of it gets the name."""
+    output.parent.mkdir(parents=True, exist_ok=True)
+    temporary = output.with_name(f".{output.name}.{uuid4().hex}.tmp")
+    with hold(output.with_name(_CACHE_LOCK)) as lock:
+        if lock.proves_death:
+            _discard_unfinished_pictures(output.parent)
+        try:
+            with open(temporary, "xb") as target:
+                image.save(target, "PNG", optimize=True)
+                target.flush()
+                os.fsync(target.fileno())
+            os.replace(temporary, output)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 def _render_font_png(font_key, character):
     """Return the character's picture, or None when the font does not contain it."""
     source = FONT_SOURCES[font_key]
@@ -219,12 +324,17 @@ def _render_font_png(font_key, character):
     if not font_path.is_file():
         raise ValueError(f"The font file of {source['label']} is missing: {font_path}")
 
-    cache_dir = SYMBOL_CACHE / font_key
     # "c" marks pictures centred by their ink; files without it are of the former layout.
-    output = cache_dir / f"U+{ord(character):05X}.c.png"
-    if output.is_file():
-        return output
+    output = SYMBOL_CACHE / font_key / f"U+{ord(character):05X}.c.png"
+    if not _is_complete_png(output):
+        image = _draw_symbol(font_key, font_path, character)
+        if image is None:
+            return None
+        _store_picture(image, output)
+    return output
 
+
+def _draw_symbol(font_key, font_path, character):
     from PIL import Image, ImageDraw, ImageFont
 
     font = ImageFont.truetype(str(font_path), 390)
@@ -248,15 +358,7 @@ def _render_font_png(font_key, character):
     ink = glyph.crop((left, top, right, bottom))
     corner = ((size - ink.width) // 2, (size - ink.height) // 2)
     image.paste(Image.new("RGB", ink.size, "#181715"), corner, ink)
-
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    temporary = output.with_name(f".{output.name}.{uuid4().hex}.tmp")
-    try:
-        image.save(temporary, "PNG", optimize=True)
-        os.replace(temporary, output)
-    finally:
-        temporary.unlink(missing_ok=True)
-    return output
+    return image
 
 
 def _source_for(font_key, character):
@@ -412,8 +514,9 @@ def describe_study_set(folder):
         "characters": [character for character in manifest["characters"] if character in pictured],
         "fonts": list(manifest.get("fonts", [])),
     }
-    # A name that is not valid text could not be sent, and would take the whole answer with it.
-    json.dumps(description, ensure_ascii=False).encode("utf-8")
+    # A name that is not valid text, or a NaN, which Python reads and writes but JSON does not
+    # know, could not be sent and would take the whole answer with it.
+    json.dumps(description, ensure_ascii=False, allow_nan=False).encode("utf-8")
     return description
 
 

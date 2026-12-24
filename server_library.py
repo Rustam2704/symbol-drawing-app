@@ -13,7 +13,7 @@ from urllib.parse import quote
 from uuid import uuid4
 
 from file_lock import hold
-from symbol_library import read_study_set, set_font_folders
+from symbol_library import flush_folder, read_study_set, set_font_folders
 
 
 ROOT = Path(__file__).resolve().parent
@@ -37,6 +37,24 @@ _NO_HARD_LINKS = {
     errno.EPERM, errno.EACCES, errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSYS, errno.EINVAL, errno.EXDEV,
 }
 
+_PICTURE_CHANGED = (
+    "The picture was changed by another program after it was opened. "
+    "Press Refresh, open it again and repeat the crop."
+)
+
+
+def refuse_unreadable_name(path):
+    """Refuse a path that is not valid text: no address and no answer to the page can carry it."""
+    for part in path.parts:
+        try:
+            part.encode("utf-8")
+        except UnicodeEncodeError:
+            shown = part.encode("utf-8", "replace").decode("utf-8")
+            raise ValueError(
+                f"The name \"{shown}\" cannot be read as text: it was probably unpacked from an old "
+                "archive. Rename this file or folder and open it again."
+            ) from None
+
 
 def resolve_folder(raw_folder=""):
     if raw_folder:
@@ -49,6 +67,7 @@ def resolve_folder(raw_folder=""):
         folder = IMAGES_DIR.resolve()
     if not folder.exists() or not folder.is_dir():
         raise ValueError("Folder was not found.")
+    refuse_unreadable_name(folder)
     return folder
 
 
@@ -67,6 +86,7 @@ def resolve_selected_library_file(raw_path):
     file_path = resolve_named_file(chosen.parent, chosen.name)
     if file_path.suffix.lower() not in LIBRARY_EXTENSIONS:
         raise ValueError("Selected file type is not supported.")
+    refuse_unreadable_name(file_path)
     return file_path
 
 
@@ -172,10 +192,17 @@ def get_available_path(folder, file_name):
 
 
 def write_like(path, content, picture):
-    """Write a complete new file with the date and the rights of the picture."""
+    """Write a complete new file with the date and the rights of the picture.
+
+    On return its bytes are on the disk itself, not only in the memory of the system. Its name
+    is not: whoever gives it the final one flushes the folder. A power cut before that can cost
+    the date and the rights, never the bytes.
+    """
     # Readable by nobody else until it has the rights of the picture.
     with open(path, "xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as target:
         shutil.copyfileobj(content, target)
+        target.flush()
+        os.fsync(target.fileno())
     # The date of the file is the date the symbol was added; a crop does not change it.
     shutil.copystat(picture, path)
 
@@ -291,8 +318,10 @@ def is_unchanged(path, version):
 def save_cropped_image(folder, image_path, cropped_mime, cropped_bytes, expected_version=None):
     """Keep the original in the archive folder and put the cropped picture in its place.
 
-    A crop that fails leaves the folder as it was. If the disk does not confirm that the original
-    is still in its place, the copy in the archive stays: it may be the only one.
+    A crop that fails leaves the folder as it was. If its last step fails and the disk does not
+    confirm that the original is still in its place, the copy in the archive stays: it may be the
+    only one. At every moment, a power cut included, the original is whole under one of its two
+    names.
     """
     archive_dir, lock, archive_is_new = hold_archive(folder)
     try:
@@ -313,41 +342,48 @@ def save_cropped_image(folder, image_path, cropped_mime, cropped_bytes, expected
 def _replace_with_crop(folder, archive_dir, image_path, cropped_mime, cropped_bytes, expected_version):
     version = file_version(image_path) if image_path.is_file() else None
     if version is None or (expected_version and version != expected_version):
-        raise ValueError(
-            "The picture was changed by another program after it was opened. "
-            "Press Refresh, open it again and repeat the crop."
-        )
+        raise ValueError(_PICTURE_CHANGED)
 
+    becomes_png = image_path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"} or (
+        cropped_mime == "image/png" and image_path.suffix.lower() != ".png"
+    )
     new_picture = folder / f".cropped-{uuid4().hex}.tmp"
     original_copy = archive_dir / f".crop-{uuid4().hex}.tmp"
-    archived_path = None
+    archived_path = new_path = None
+    original_touched = False
     try:
-        # Both files are complete on disk before anything the user knows is touched.
         write_like(new_picture, BytesIO(cropped_bytes), image_path)
         with image_path.open("rb") as original:
             write_like(original_copy, original, image_path)
 
         archived_path = move_to_free_name(original_copy, archive_dir, image_path.name)
-        if image_path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"} or (
-            cropped_mime == "image/png" and image_path.suffix.lower() != ".png"
-        ):
-            output_path = move_to_free_name(new_picture, folder, f"{image_path.stem}.png")
+        flush_folder(archive_dir)
+        if becomes_png:
+            new_path = move_to_free_name(new_picture, folder, f"{image_path.stem}.png")
+        # For the name of the new PNG, and for that of the archive folder, which may be new too.
+        flush_folder(folder)
+
+        # Both files and their names are on the disk; only now is the original touched. Another
+        # program may have saved the picture meanwhile, and that version is in no archive.
+        if not is_unchanged(image_path, version):
+            raise ValueError(_PICTURE_CHANGED)
+        original_touched = True
+        if becomes_png:
+            try:
+                image_path.unlink()
+            except OSError:
+                # In use by another program. The crop is saved; the caller sees the old file is left.
+                pass
         else:
-            output_path = image_path
-            os.replace(new_picture, output_path)
+            os.replace(new_picture, image_path)
     except BaseException:
         # An error of the last step does not say whether the step was carried out.
-        if archived_path and is_unchanged(image_path, version):
-            remove_own_file(archived_path)
+        if not original_touched or is_unchanged(image_path, version):
+            for made in (new_path, archived_path):
+                if made:
+                    remove_own_file(made)
         raise
     finally:
         remove_own_file(new_picture)
         remove_own_file(original_copy)
-
-    if output_path != image_path:
-        try:
-            image_path.unlink()
-        except OSError:
-            # In use by another program. The crop is saved; the caller sees the old file is left.
-            pass
-    return output_path, archived_path
+    return new_path or image_path, archived_path

@@ -298,6 +298,103 @@ class ServerLibraryTests(unittest.TestCase):
             self.assertEqual(image.read_bytes(), b"original")
             self.assertEqual([path.name for path in folder.iterdir()], ["symbol.png"])
 
+    def test_crop_is_refused_when_the_file_changes_while_it_is_made(self):
+        for name in ("symbol.png", "symbol.gif"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                folder = Path(directory)
+                image = folder / name
+                image.write_bytes(b"original")
+
+                def save_meanwhile(flushed):
+                    # The last thing a crop does before it touches the original.
+                    if flushed == folder:
+                        image.write_bytes(b"saved by another program")
+
+                with patch("server_library.flush_folder", side_effect=save_meanwhile):
+                    with self.assertRaisesRegex(ValueError, "changed by another program"):
+                        save_cropped_image(folder, image, "image/png", b"cropped", file_version(image))
+                self.assertEqual(image.read_bytes(), b"saved by another program")
+                self.assertEqual(names_in(folder), [name])
+
+    def test_original_is_touched_only_when_its_copy_is_on_the_disk(self):
+        for name, last_step in (("symbol.png", "replace"), ("symbol.gif", "unlink")):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                folder = Path(directory)
+                archive = folder / ARCHIVE_FOLDER
+                image = folder / name
+                image.write_bytes(b"original")
+                steps = []
+
+                def noted(step, call):
+                    def run(*args, **options):
+                        result = call(*args, **options)
+                        steps.append((step, os.fstat(args[0]).st_ino if step == "fsync" else Path(args[-1])))
+                        return result
+                    return run
+
+                with (
+                    patch("os.fsync", noted("fsync", os.fsync)),
+                    patch("os.link", noted("link", os.link)),
+                    patch("os.replace", noted("replace", os.replace)),
+                    patch("os.unlink", noted("unlink", os.unlink)),
+                ):
+                    output, archived = save_cropped_image(folder, image, "image/png", b"cropped")
+
+                before = steps[:steps.index((last_step, image))]
+                contents = [("fsync", path.stat().st_ino) for path in (archived, output)]
+                names = [("fsync", path.stat().st_ino) for path in (archive, folder)]
+                archived_at = before.index(("link", archived))
+                self.assertIn(contents[0], before[:archived_at])
+                self.assertIn(contents[1], before)
+                for flushed in names:
+                    self.assertIn(flushed, before[archived_at:])
+                if output != image:
+                    named_at = before.index(("link", output))
+                    self.assertIn(contents[1], before[:named_at])
+                    self.assertIn(names[1], before[named_at:])
+
+    def test_crop_that_cannot_be_flushed_changes_nothing(self):
+        fsync = os.fsync
+        # The new picture, the copy of the original, the archive folder, the folder.
+        for name in ("symbol.png", "symbol.gif"):
+            for failing in range(4):
+                with self.subTest(name=name, failing=failing), tempfile.TemporaryDirectory() as directory:
+                    folder = Path(directory)
+                    image = folder / name
+                    image.write_bytes(b"original")
+                    answers = [fsync] * 4
+                    answers[failing] = Mock(side_effect=OSError(errno.EIO, "Input/output error"))
+                    answers = iter(answers)
+                    with patch("os.fsync", side_effect=lambda descriptor: next(answers)(descriptor)):
+                        with self.assertRaisesRegex(OSError, "Input/output error"):
+                            save_cropped_image(folder, image, "image/png", b"cropped")
+                    self.assertEqual(image.read_bytes(), b"original")
+                    self.assertEqual(names_in(folder), [name])
+
+    def test_crop_goes_on_where_a_folder_cannot_be_flushed(self):
+        fsync, open_file = os.fsync, os.open
+
+        def flush_files_only(descriptor):
+            if stat.S_ISDIR(os.fstat(descriptor).st_mode):
+                raise OSError(errno.EINVAL, "Invalid argument")
+            fsync(descriptor)
+
+        def open_as_windows(path, *args, **options):
+            if os.path.isdir(path):
+                raise PermissionError(errno.EACCES, "Permission denied")
+            return open_file(path, *args, **options)
+
+        for refusal in (patch("os.fsync", flush_files_only), patch("os.open", open_as_windows)):
+            with tempfile.TemporaryDirectory() as directory:
+                folder = Path(directory)
+                image = folder / "symbol.gif"
+                image.write_bytes(b"original")
+                with refusal:
+                    output, archived = save_cropped_image(folder, image, "image/png", b"cropped")
+                self.assertEqual(output.read_bytes(), b"cropped")
+                self.assertEqual(archived.read_bytes(), b"original")
+                self.assertFalse(image.exists())
+
     def test_crop_without_a_lock_file_removes_only_an_archive_folder_of_its_own(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
@@ -772,15 +869,32 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(json.loads(body), {"ok": False, "error": "broken \\udcff"})
                 log.assert_called_once()
 
+    def test_answer_that_is_no_json_is_never_sent(self):
+        with (
+            patch("server.list_study_sets", return_value=[{"fonts": [float("nan")]}]),
+            patch("server.DrawingAppHandler.log_message"),
+        ):
+            status, _, body = self.request("/api/symbol-sets")
+        self.assertEqual(status, 500)
+        self.assertFalse(json.loads(body)["ok"])
+
     @unittest.skipUnless(sys.platform == "linux", "other systems do not allow such a name")
     def test_folder_whose_name_is_not_text_gets_an_answer(self):
         with tempfile.TemporaryDirectory() as directory:
             os.mkdir(os.fsencode(directory) + b"/\xff")
             os.symlink(b"\xff", os.fsencode(directory) + b"/link")
-            with patch("server.DrawingAppHandler.log_message"):
-                status, _, body = self.request(f"/api/images?dir={quote(directory)}/link")
-            self.assertEqual(status, 500)
-            self.assertFalse(json.loads(body)["ok"])
+            for name in ("\udcff/symbol.png", "\udcfe.png"):
+                Path(directory, name).write_bytes(b"png")
+            for path, dialog, selected in (
+                (f"/api/images?dir={quote(directory)}/link", "select_image_folder", ""),
+                ("/api/select-folder", "select_image_folder", f"{directory}/\udcff"),
+                ("/api/select-file", "select_image_or_pdf", f"{directory}/\udcff/symbol.png"),
+                ("/api/select-file", "select_image_or_pdf", f"{directory}/\udcfe.png"),
+            ):
+                with self.subTest(path=path), patch(f"server.{dialog}", return_value=selected):
+                    status, _, body = self.request(path)
+                    self.assertEqual(status, 400)
+                    self.assertRegex(json.loads(body)["error"], r'"\?(\.png)?" cannot be read as text.*Rename')
 
     def test_error_in_the_middle_of_an_answer_adds_nothing_to_it(self):
         def half_an_answer(handler):

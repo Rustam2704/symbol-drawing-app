@@ -364,7 +364,8 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
     def select_folder(self):
         try:
             selected = select_image_folder(*self.dialog_options(), client=self.connection)
-            self.send_json(200, {"ok": True, "folder": str(selected or "")})
+            folder = str(resolve_folder(selected)) if selected else ""
+            self.send_json(200, {"ok": True, "folder": folder})
         except DialogAbandoned as gone:
             self.log_error("%s", gone)
         except Exception as error:
@@ -385,7 +386,8 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
             self.send_json(400, {"ok": False, "error": str(error)})
 
     def send_json(self, status, payload):
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        # NaN and Infinity are no JSON: the page could not read any of the answer.
+        body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
