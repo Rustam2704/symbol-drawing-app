@@ -206,15 +206,27 @@ const sessionStore = createSessionStore();
 let sessionRestored = false;
 // The picture of the last session until it is on the pad again or the user has opened another one.
 let awaitedPicture = null;
-let tooLargeToStore = false;
+let storageWarning = "";
+
+function getStorageWarning({ reload, nextOpening }) {
+  if (reload === "failed") {
+    return "This drawing is too large for the browser to keep: after a reload its last strokes will be missing.";
+  }
+  if (nextOpening === "failed") {
+    return "This drawing is too large for the browser to keep for the next time: once this tab is closed, its last strokes will be missing.";
+  }
+  return "";
+}
 
 // What the user made by hand outlives a reload, another page of the program and a closed tab.
 function saveSession() {
   if (!sessionRestored) return;
   const item = state.sourceItem;
-  const isStored = sessionStore.write({
+  const outcome = sessionStore.write({
     // While a deleted drawing flies back together, the pad itself is still empty.
     strokes: history.current.strokes,
+    // The theme is a setting of all tabs, but the pens belong to the theme that is on here.
+    penTheme: state.themeBase,
     penColor: state.penColor,
     recentColors: state.recentColors,
     folder: state.fileSource === "local" ? state.libraryFolder : "",
@@ -223,6 +235,7 @@ function saveSession() {
           name: item.name,
           folder: item.folder,
           type: item.type,
+          version: item.version,
           page: state.pdfPage,
           crop: state.crop,
           fit: state.backgroundFit,
@@ -232,10 +245,9 @@ function saveSession() {
         }
       : awaitedPicture,
   });
-  if (!isStored && !tooLargeToStore) {
-    showNotice("This drawing is too large for the browser to keep: after a reload its last strokes will be missing.");
-  }
-  tooLargeToStore = !isStored;
+  const warning = getStorageWarning(outcome);
+  if (warning && warning !== storageWarning) showNotice(warning);
+  storageWarning = warning;
 }
 
 function recordHistory(kind) {
@@ -1850,6 +1862,8 @@ function restoreDrawing(session) {
   }
   if (session.recentColors) state.recentColors = session.recentColors;
   if (session.penColor) setPenColor(session.penColor);
+  // Another tab may have changed the theme since these pens were stored.
+  if (session.penTheme) exchangeThemePens(session.penTheme, state.themeBase);
   awaitedPicture = session.picture;
   drawStrokeLayer();
 }
@@ -1884,8 +1898,13 @@ async function restorePicture(saved) {
   }
   // A picture that the user has chosen meanwhile is not replaced.
   if (state.sourceItem || mediaLoadRequestGate.generation) return;
-  if (item) await loadLibraryItem(item, saved);
-  else awaitedPicture = null;
+  if (!item) {
+    awaitedPicture = null;
+    return;
+  }
+  // The area, the size and the place were chosen on the file as it was then.
+  const isChanged = saved.version && saved.version !== item.version;
+  await loadLibraryItem(item, isChanged ? { page: saved.page } : saved);
 }
 
 const session = sessionStore.read();

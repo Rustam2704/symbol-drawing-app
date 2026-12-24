@@ -71,44 +71,218 @@ test("parts that cannot be used are left out and the strokes stay", () => {
   const store = createSessionStore({ getStorages: () => [storage] });
   const picture = {
     name: "symbol.png", folder: "images", type: "image", page: 1, scale: "0.4", offsetX: 5, offsetY: -3,
-    crop: { x: 0, y: 0, width: 10, height: 10 }, fit: { width: 1000, height: 600 },
+    crop: { x: 0, y: 0, width: 10, height: 10 }, fit: { width: 1000, height: 600 }, version: "18f-2a-7",
   };
-  const colours = { penColor: "#1f1d1a", recentColors: ["#1f1d1a", "#237c6b", "#b3342d"] };
+  const colours = { penTheme: "current", penColor: "#1f1d1a", recentColors: ["#1f1d1a", "#237c6b", "#b3342d"] };
   store.write({ ...drawing(), ...colours, picture });
   assert.deepEqual(store.read(), { folder: "images", strokes: RESTORED_STROKES, ...colours, picture });
 
   store.write({
-    ...drawing(), folder: 7, penColor: "red", recentColors: ["#1f1d1a"], picture: { ...picture, fit: {}, offsetX: "5" },
+    ...drawing(), folder: 7, penTheme: "toString", penColor: "red", recentColors: ["#1f1d1a"],
+    picture: { ...picture, fit: {}, offsetX: "5", version: 7 },
   });
   assert.deepEqual(store.read(), {
-    folder: "", strokes: RESTORED_STROKES, penColor: null, recentColors: null,
-    picture: { ...picture, fit: null, offsetX: 0 },
+    folder: "", strokes: RESTORED_STROKES, penTheme: null, penColor: null, recentColors: null,
+    picture: { ...picture, fit: null, offsetX: 0, version: null },
   });
 
   store.write({ ...drawing(), picture: { name: "symbol.png" } });
   assert.equal(store.read().picture, null);
 });
 
-test("full or forbidden storage does not stop the application", (t) => {
-  t.mock.method(console, "warn", () => {});
-  const full = memoryStorage();
+// One browser: every tab has its own storage and all of them share one.
+function browser() {
   const shared = memoryStorage();
-  const store = createSessionStore({ getStorages: () => [full, shared] });
-  assert.equal(store.write({ ...drawing(), folder: "earlier" }), true);
-  full.setItem = () => { throw new Error("quota exceeded"); };
-  assert.equal(store.write(drawing()), true);
-  // The storage that could not take the drawing does not answer with the earlier one.
-  assert.equal(store.read().folder, "images");
+  function openTab(tab = memoryStorage()) {
+    const store = createSessionStore({ getStorages: () => [tab, shared] });
+    return { tab, store, session: store.read(), reload: () => openTab(tab) };
+  }
+  return { shared, openTab };
+}
 
-  shared.setItem = full.setItem;
-  assert.equal(store.write({ ...drawing(), folder: "later" }), false);
-  assert.equal(store.read().folder, "images");
+function addStroke(strokes = [], x = 100) {
+  const [stroke] = drawing().strokes;
+  return [...strokes, { ...stroke, points: [{ x, y: 5, time: 10, pressure: 0.5 }] }];
+}
 
+const recordOf = (storage) => JSON.parse(storage.getItem("symbolPracticeSession"));
+const refuse = () => { throw new Error("quota exceeded"); };
+
+test("a tab that did not draw does not replace the newer drawing of another tab", () => {
+  const { shared, openTab } = browser();
+  const first = openTab();
+  first.store.write(drawing());
+  const second = openTab();
+  const newer = addStroke(second.session.strokes);
+  assert.deepEqual(second.store.write({ folder: "images", strokes: newer }), { reload: "kept", nextOpening: "kept" });
+
+  const stale = first.reload();
+  assert.deepEqual(
+    stale.store.write({ folder: "other", strokes: stale.session.strokes }),
+    { reload: "kept", nextOpening: "occupied" },
+  );
+  assert.equal(openTab().session.strokes.length, 2);
+  // For its own reload the tab keeps what is on its pad.
+  assert.equal(stale.reload().session.strokes.length, 1);
+  assert.equal(stale.reload().session.folder, "other");
+
+  // Its next stroke is the latest work of the user.
+  const continued = addStroke(addStroke(stale.session.strokes, 200), 300);
+  assert.equal(stale.store.write({ folder: "other", strokes: continued }).nextOpening, "kept");
+  assert.equal(recordOf(shared).strokes.length, 3);
+  assert.equal(second.store.write({ folder: "images", strokes: newer }).nextOpening, "occupied");
+  assert.equal(recordOf(shared).strokes.length, 3);
+});
+
+test("strokes that were read and not touched are not a change", () => {
+  const { shared, openTab } = browser();
+  const { scale, ...withoutScale } = drawing().strokes[0];
+  openTab().store.write({ folder: "images", strokes: [withoutScale] });
+  const { revision } = recordOf(shared);
+
+  const { tab, store, session } = openTab();
+  assert.equal(store.write({ folder: "other", strokes: session.strokes }).nextOpening, "kept");
+  assert.equal(recordOf(shared).folder, "other");
+  assert.equal(recordOf(shared).revision, revision);
+  assert.equal(recordOf(tab).revision, revision);
+
+  store.write({ folder: "other", strokes: addStroke(session.strokes) });
+  assert.notEqual(recordOf(shared).revision, revision);
+  assert.equal(recordOf(tab).revision, recordOf(shared).revision);
+});
+
+test("a shared record that cannot be read is replaced only by a change of the strokes", () => {
+  for (const unreadable of ["{", '{"format":1,"revision":"a","strokes":[{"type"', '{"format":2,"revision":"a","strokes":[]}']) {
+    const { shared, openTab } = browser();
+    shared.setItem("symbolPracticeSession", unreadable);
+    const { store, session } = openTab();
+    assert.equal(session, null);
+    assert.equal(store.write({ folder: "images", strokes: [] }).nextOpening, "occupied");
+    assert.equal(shared.getItem("symbolPracticeSession"), unreadable);
+
+    assert.equal(store.write({ folder: "images", strokes: addStroke() }).nextOpening, "kept");
+    assert.equal(openTab().session.strokes.length, 1);
+  }
+});
+
+test("a damaged stroke is left out and the rest of the drawing is read", (t) => {
+  t.mock.method(console, "warn", () => {});
+  for (const damaged of [null, {}, { type: "brush", points: [] }, { ...recordOfStroke(), color: "red" }]) {
+    const { shared, openTab } = browser();
+    const { tab, store } = openTab();
+    store.write({ folder: "images", strokes: addStroke(drawing().strokes) });
+    const record = recordOf(tab);
+    record.strokes[1] = damaged;
+    tab.setItem("symbolPracticeSession", JSON.stringify(record));
+
+    const { store: reloaded, session } = openTab(tab);
+    assert.deepEqual(session.strokes, RESTORED_STROKES);
+    assert.equal(session.folder, "images");
+    // The shared record still has the stroke that is missing here.
+    assert.equal(reloaded.write({ folder: "images", strokes: session.strokes }).nextOpening, "occupied");
+    assert.equal(recordOf(shared).strokes.length, 2);
+  }
+});
+
+function recordOfStroke() {
+  return { type: "brush", color: "#1f1d1a", size: 12.5, scale: 2, points: [105, 203, 0, 500] };
+}
+
+test("a full shared storage keeps its earlier record and the tab keeps the drawing", (t) => {
+  t.mock.method(console, "warn", () => {});
+  const { shared, openTab } = browser();
+  const { store, reload } = openTab();
+  store.write(drawing());
+  const earlier = shared.getItem("symbolPracticeSession");
+  const accept = shared.setItem;
+  shared.setItem = refuse;
+
+  const strokes = addStroke(drawing().strokes);
+  const failed = { reload: "kept", nextOpening: "failed" };
+  assert.deepEqual(store.write({ folder: "images", strokes }), failed);
+  assert.equal(shared.getItem("symbolPracticeSession"), earlier);
+  // The stroke is still not stored there: neither a write without a change nor a reload hides it.
+  assert.deepEqual(store.write({ folder: "other", strokes }), failed);
+  const reloaded = reload();
+  assert.equal(reloaded.session.strokes.length, 2);
+  assert.deepEqual(reloaded.store.write({ folder: "other", strokes: reloaded.session.strokes }), failed);
+
+  shared.setItem = accept;
+  assert.equal(reloaded.store.write({ folder: "other", strokes: reloaded.session.strokes }).nextOpening, "kept");
+  assert.equal(openTab().session.strokes.length, 2);
+});
+
+test("a drawing that waits for room does not replace what another tab drew meanwhile", (t) => {
+  t.mock.method(console, "warn", () => {});
+  const { shared, openTab } = browser();
+  const { store, reload } = openTab();
+  store.write(drawing());
+  const other = openTab();
+  const accept = shared.setItem;
+  shared.setItem = refuse;
+  store.write({ folder: "images", strokes: addStroke(drawing().strokes) });
+  shared.setItem = accept;
+  other.store.write({ folder: "images", strokes: addStroke(addStroke(other.session.strokes), 200) });
+
+  const { store: reloaded, session } = reload();
+  assert.equal(reloaded.write({ folder: "images", strokes: session.strokes }).nextOpening, "occupied");
+  assert.equal(recordOf(shared).strokes.length, 3);
+});
+
+test("a full tab storage gives up its record only for the same drawing in the shared one", (t) => {
+  t.mock.method(console, "warn", () => {});
+  const { shared, openTab } = browser();
+  const { tab, store, session, reload } = openTab();
+  store.write({ ...drawing(), folder: "earlier" });
+  const other = openTab();
+  tab.setItem = refuse;
+
+  // The shared record has another drawing: the earlier record of the tab is the only one.
+  other.store.write({ folder: "images", strokes: addStroke(other.session.strokes) });
+  assert.deepEqual(store.write(drawing()), { reload: "failed", nextOpening: "occupied" });
+  assert.deepEqual(reload().session.strokes, RESTORED_STROKES);
+  assert.equal(session, null);
+
+  // The shared record takes the drawing: a reload answers with it, not with the earlier one.
+  const strokes = addStroke(addStroke(drawing().strokes), 200);
+  assert.deepEqual(store.write({ folder: "images", strokes }), { reload: "kept", nextOpening: "kept" });
+  assert.equal(tab.values.size, 0);
+  assert.equal(reload().session.strokes.length, 3);
+
+  shared.setItem = refuse;
+  assert.deepEqual(
+    store.write({ folder: "images", strokes: addStroke(strokes, 300) }),
+    { reload: "failed", nextOpening: "failed" },
+  );
+  assert.equal(reload().session.strokes.length, 3);
+});
+
+test("a record written before there were revisions is read and continued", () => {
+  const { shared, openTab } = browser();
+  const record = (strokes) => JSON.stringify({ format: 1, penColor: "#1f1d1a", folder: "images", strokes });
+  shared.setItem("symbolPracticeSession", record([recordOfStroke()]));
+
+  const { store, session } = openTab();
+  assert.equal(session.folder, "images");
+  assert.equal(session.strokes.length, 1);
+  assert.equal(session.penTheme, null);
+  // The same strokes: nothing is lost when the record is written anew, with a revision.
+  assert.equal(store.write({ folder: "other", strokes: session.strokes }).nextOpening, "kept");
+  assert.ok(recordOf(shared).revision);
+  assert.equal(recordOf(shared).folder, "other");
+
+  // Another drawing of that time stays.
+  shared.setItem("symbolPracticeSession", record([recordOfStroke(), recordOfStroke()]));
+  assert.equal(store.write({ folder: "other", strokes: session.strokes }).nextOpening, "occupied");
+  assert.equal(recordOf(shared).strokes.length, 2);
+});
+
+test("forbidden storage does not stop the application", () => {
   const forbidden = createSessionStore({
     getStorages() {
       throw new Error("forbidden");
     },
   });
-  assert.equal(forbidden.write(drawing()), true);
+  assert.deepEqual(forbidden.write(drawing()), { reload: "unavailable", nextOpening: "unavailable" });
   assert.equal(forbidden.read(), null);
 });
