@@ -4,8 +4,11 @@ import test from "node:test";
 import { createDeleteEffectController } from "../modules/delete-effect-controller.js";
 import { DELETE_VIDEO_FORWARD_FRAMES } from "../modules/delete-trajectory-renderer.js";
 
-function createHarness({ status = "ready" } = {}) {
+function createHarness({ status = "ready", effectType } = {}) {
   let frameCallback;
+  // Frames asked for and not cancelled: "step" and "run" play only these.
+  const pending = new Map();
+  let time = 0;
   let frameRequests = 0;
   let currentNode = { id: 1, strokes: [] };
   let strokes = [];
@@ -24,7 +27,8 @@ function createHarness({ status = "ready" } = {}) {
     setEffectParticles(id, particles) { buffers.set(id, particles); },
   };
   const controller = createDeleteEffectController({
-    cancelFrame() {},
+    effectType,
+    cancelFrame: (id) => pending.delete(id),
     drawStrokes() { strokeDraws += 1; },
     getCurrentHistoryNode: () => currentNode,
     onFinish() { finishCalls += 1; },
@@ -32,11 +36,25 @@ function createHarness({ status = "ready" } = {}) {
     requestFrame(callback) {
       frameCallback = callback;
       frameRequests += 1;
+      pending.set(frameRequests, callback);
       return frameRequests;
     },
     setStrokes(value) { strokes = value; },
   });
+  function step(milliseconds = 17) {
+    const [entry] = pending;
+    if (!entry) return false;
+    pending.delete(entry[0]);
+    time += milliseconds;
+    entry[1](time);
+    return true;
+  }
+  function run(milliseconds) {
+    for (let count = 0; count < 500 && step(milliseconds); count += 1);
+  }
   return {
+    step,
+    run,
     buffers,
     controller,
     draws,
@@ -190,4 +208,123 @@ test("completed forward animation reaches the final stored frame", () => {
   const renderedFrames = harness.draws.flat().map((command) => command.frame);
   assert.ok(renderedFrames.includes(DELETE_VIDEO_FORWARD_FRAMES - 1));
   assert.equal(harness.finishCalls, 1);
+});
+
+const target = { id: 1, strokes: [{ points: [] }] };
+const deletion = (id = 2) => ({ id, kind: "delete" });
+
+test("undo of a finished deletion runs by itself and gives the drawing back", () => {
+  const harness = createHarness();
+  const node = deletion();
+  harness.controller.start(node, particles());
+  harness.run();
+  harness.controller.undo(node, target);
+  harness.run();
+  assert.deepEqual(harness.strokes, target.strokes);
+});
+
+test("frames that change nothing do not stop the animation", () => {
+  const harness = createHarness();
+  harness.controller.start(deletion(), particles());
+  harness.run(4);
+  assert.equal(harness.controller.isActive(), false);
+});
+
+test("the next deletion is animated after a reassembly was settled", () => {
+  const harness = createHarness();
+  const node = deletion();
+  harness.controller.start(node, particles());
+  harness.controller.undo(node, target);
+  harness.controller.settleReassembly();
+  harness.controller.start(deletion(3), particles());
+  harness.run();
+  assert.equal(harness.controller.isActive(), false);
+});
+
+test("a drawing does not come back onto another step of the history", () => {
+  for (const interrupt of [
+    (harness) => harness.run(),
+    (harness) => { harness.status = "failed"; harness.step(); },
+  ]) {
+    const harness = createHarness();
+    const node = deletion();
+    harness.controller.start(node, particles());
+    harness.controller.undo(node, target);
+    harness.currentNode = { id: 9 };
+    interrupt(harness);
+    assert.deepEqual(harness.strokes, []);
+  }
+});
+
+test("the end is announced once, when the last effect is gone", () => {
+  const harness = createHarness();
+  harness.controller.start(deletion(2), particles());
+  harness.step();
+  harness.step(50);
+  harness.controller.start(deletion(3), particles());
+  harness.status = "loading";
+  harness.controller.start(deletion(4), particles());
+  harness.status = "ready";
+  while (harness.draws.at(-1).length === 2) harness.step();
+  assert.equal(harness.finishCalls, 0);
+  harness.run();
+  assert.equal(harness.finishCalls, 1);
+});
+
+test("the end is announced when the renderer fails", () => {
+  const harness = createHarness();
+  harness.controller.start(deletion(), particles());
+  harness.status = "failed";
+  harness.step();
+  assert.equal(harness.finishCalls, 1);
+});
+
+test("undo leaves the pad alone when it cannot show the effect or did not make it", () => {
+  const harness = createHarness();
+  const node = deletion();
+  harness.controller.start(node, particles());
+  harness.status = "failed";
+  const untouched = harness.strokes;
+  assert.equal(harness.controller.undo(node, target), false);
+  assert.equal(harness.strokes, untouched);
+
+  const other = createHarness({ effectType: "other" });
+  const otherUntouched = other.strokes;
+  assert.equal(other.controller.undo(node, target), false);
+  assert.equal(other.strokes, otherUntouched);
+});
+
+test("undo of a repeated deletion turns the same effect round", () => {
+  const harness = createHarness();
+  const first = deletion(2);
+  harness.controller.start(first, particles());
+  harness.controller.undo(first, target);
+  const second = deletion(3);
+  assert.equal(harness.controller.restartDelete(target.id, second), true);
+  harness.controller.undo(second, target);
+  assert.equal(harness.draws.at(-1).length, 1);
+});
+
+test("only the reassembly of the same step is restarted", () => {
+  const harness = createHarness();
+  const node = deletion();
+  harness.controller.start(node, particles());
+  harness.controller.undo(node, target);
+  assert.equal(harness.controller.restartDelete(7, deletion(8)), false);
+});
+
+test("frames never pass the last recorded one", () => {
+  const harness = createHarness();
+  harness.controller.start(deletion(), particles());
+  harness.step();
+  harness.step();
+  harness.run(50);
+  assert.ok(Math.max(...harness.draws.flat().map((command) => command.frame)) <= DELETE_VIDEO_FORWARD_FRAMES - 1);
+});
+
+test("settling a reassembly lets a running deletion go on", () => {
+  const harness = createHarness();
+  harness.controller.start(deletion(), particles());
+  harness.controller.settleReassembly();
+  assert.equal(harness.controller.isActive(), true);
 });

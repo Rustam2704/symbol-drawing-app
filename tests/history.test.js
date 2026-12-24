@@ -45,3 +45,12 @@ test("a recorded step keeps its own list and shares the strokes themselves", () 
   assert.equal(second.strokes.length, 2);
   assert.equal(second.strokes[0], first.strokes[0]);
 });
+
+test("a step recorded after an undo does not take the number of the undone one", () => {
+  const history = createHistory();
+  history.record("draw", [stroke(1)]);
+  const deletion = history.record("delete", []);
+  history.undo();
+  const next = history.record("draw", [stroke(1), stroke(2)]);
+  assert.notEqual(next.id, deletion.id);
+});

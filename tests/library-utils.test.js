@@ -49,3 +49,7 @@ test("only pictures can be cropped", () => {
   assert.equal(canCropSourceItem({ type: "pdf", name: "symbol.pdf" }), false);
   assert.equal(canCropSourceItem(null), false);
 });
+
+test("the version is added as one encoded query value", () => {
+  assert.equal(createVersionedFileUrl({ url: "/images/a.png", version: "1&b=2" }), "/images/a.png?v=1%26b%3D2");
+});

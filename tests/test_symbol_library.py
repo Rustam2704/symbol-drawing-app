@@ -6,6 +6,7 @@ import shutil
 import tempfile
 import unittest
 import zlib
+from itertools import count
 from pathlib import Path
 from threading import Thread
 from unittest.mock import Mock, patch
@@ -23,6 +24,7 @@ class StudySetTests(unittest.TestCase):
         pictures.mkdir()
         # The library has a picture of the first character only.
         (pictures / f"{ord('你')}-still.svg").write_bytes(b"<svg/>")
+        self.pictures = pictures
         sources = {"makemeahanzi": {"label": "Test pictures", "kind": "svg", "path": pictures}}
         for patcher in (
             patch.object(symbol_library, "STUDY_SETS", self.sets),
@@ -31,8 +33,8 @@ class StudySetTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def generate(self, text):
-        return symbol_library.generate_study_set("Lesson", text, ["makemeahanzi"])
+    def generate(self, text, name="Lesson"):
+        return symbol_library.generate_study_set(name, text, ["makemeahanzi"])
 
     def test_set_of_the_same_name_gets_a_number(self):
         first, _ = self.generate("你好, 你")
@@ -239,6 +241,110 @@ class StudySetTests(unittest.TestCase):
         self.assertEqual(tuple(ranges), symbol_library.CHINESE_RANGES)
         self.assertIn('normalize("NFKC")', script)
 
+    def test_set_that_takes_the_name_just_before_the_rename_is_not_touched(self):
+        rename = os.rename
+
+        def taken_first(source, target):
+            if Path(target).name == "Lesson" and not Path(target).exists():
+                Path(target).mkdir()
+                (Path(target) / "theirs").write_bytes(b"of another server")
+            rename(source, target)
+
+        with patch("os.rename", side_effect=taken_first):
+            folder, manifest = self.generate("你")
+        self.assertEqual((folder.name, manifest["name"]), ("Lesson-2", "Lesson-2"))
+        self.assertEqual([path.name for path in (self.sets / "Lesson").iterdir()], ["theirs"])
+
+    def test_one_unfinished_set_that_cannot_be_removed_does_not_stop_the_others(self):
+        for name in (".building-aaa", ".building-bbb"):
+            (self.sets / name).mkdir(parents=True)
+        rmtree = shutil.rmtree
+
+        def refuse_the_first(path, *args, **kwargs):
+            if Path(path).name == ".building-aaa":
+                raise PermissionError("Permission denied")
+            rmtree(path, *args, **kwargs)
+
+        with patch("shutil.rmtree", side_effect=refuse_the_first):
+            symbol_library.discard_unfinished_sets()
+        self.assertEqual([path.name for path in self.sets.iterdir()], [".building-aaa"])
+
+    def test_characters_that_are_no_list_make_no_set(self):
+        folder, _ = self.generate("你")
+        (folder / "manifest.json").write_text('{"characters": "ni", "files": {}}', encoding="utf-8")
+        self.assertIsNone(symbol_library.read_study_set(folder))
+
+    def test_manifest_with_a_byte_order_mark_is_read(self):
+        folder, manifest = self.generate("你")
+        path = folder / "manifest.json"
+        path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
+        self.assertEqual(symbol_library.read_study_set(folder), manifest)
+
+    def test_a_file_that_is_no_svg_counts_as_missing(self):
+        (self.pictures / f"{ord('好')}-still.svg").write_bytes(b"<html><body>404</body></html>")
+        _, manifest = self.generate("你好")
+        self.assertEqual(manifest["missing"], {"makemeahanzi": ["好"]})
+
+    def test_all_pictures_of_a_set_have_one_date(self):
+        (self.pictures / f"{ord('好')}-still.svg").write_bytes(b"<svg/>")
+        with patch("symbol_library.time.time", side_effect=count(1_000_000, 100)):
+            folder, _ = self.generate("你好")
+        dates = {path.stat().st_mtime for path in (folder / "makemeahanzi").iterdir()}
+        self.assertEqual(len(dates), 1)
+
+    def test_newest_set_is_listed_first(self):
+        for name, made_at in (("b-old", 1000), ("a-new", 3000), ("c-middle", 2000)):
+            folder, _ = self.generate("你", name)
+            os.utime(folder / "manifest.json", (made_at, made_at))
+        names = [entry["name"] for entry in symbol_library.list_study_sets()]
+        self.assertEqual(names, ["a-new", "c-middle", "b-old"])
+
+    def test_copied_set_is_listed_under_the_name_of_its_folder(self):
+        folder, _ = self.generate("你")
+        shutil.copytree(folder, self.sets / "Copy")
+        names = sorted(entry["name"] for entry in symbol_library.list_study_sets())
+        self.assertEqual(names, ["Copy", "Lesson"])
+
+    def test_cropped_symbol_stays_in_the_set(self):
+        folder, manifest = self.generate("你")
+        picture = folder / "makemeahanzi" / manifest["files"]["makemeahanzi"][0]["name"]
+        picture.rename(picture.with_suffix(".png"))
+        self.assertEqual(symbol_library.describe_study_set(folder)["characters"], ["你"])
+
+    def test_name_that_begins_with_a_dot_does_not_make_a_hidden_set(self):
+        folder, _ = self.generate("你", ".building-notes")
+        symbol_library.discard_unfinished_sets()
+        self.assertTrue(folder.is_dir())
+        self.assertEqual([entry["name"] for entry in symbol_library.list_study_sets()], ["building-notes"])
+
+
+class PlaceholderTests(unittest.TestCase):
+    def test_the_placeholder_of_a_font_is_no_picture_of_the_character(self):
+        class Mask(bytes):
+            size = (1, 2)
+
+        class Font:
+            def getmask(self, character):
+                return Mask(b"\1\2" if character == "一" else b"\3\3")
+
+        with patch.dict(symbol_library._missing_glyphs, clear=True):
+            found = [symbol_library._font_has_glyph("fake", Font(), character) for character in "一二"]
+        self.assertEqual(found, [True, False])
+
+
+class CharacterRecordTests(unittest.TestCase):
+    def test_each_file_gives_the_record_of_exactly_the_asked_character(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(symbol_library._indexes, clear=True):
+            for name, order in (("graphics.txt", "一二三"), ("dictionary.txt", "三二一")):
+                path = Path(directory) / name
+                lines = [json.dumps({"character": item, "file": name}) for item in order]
+                path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            for name in ("graphics.txt", "dictionary.txt"):
+                for character in "一二三":
+                    with self.subTest(file=name, character=character):
+                        record = symbol_library.read_character_record(Path(directory) / name, character)
+                        self.assertEqual(record, {"character": character, "file": name})
+
 
 def png_part(kind, data):
     return len(data).to_bytes(4, "big") + kind + data + zlib.crc32(kind + data).to_bytes(4, "big")
@@ -341,6 +447,13 @@ class SymbolCacheTests(unittest.TestCase):
         with patch("file_lock.fcntl.flock", side_effect=OSError(errno.ENOLCK, "No locks available")):
             self.render()
         self.assertTrue(self.leftover.exists())
+        self.assertEqual(self.picture.read_bytes(), self.png)
+
+    def test_a_picture_edited_in_a_set_stays_as_it_was_in_the_cache(self):
+        with patch.object(symbol_library, "STUDY_SETS", self.folder.parent.with_name("study-sets")):
+            folder, manifest = symbol_library.generate_study_set("Lesson", "你", ["font"])
+        with open(folder / "font" / manifest["files"]["font"][0]["name"], "r+b") as picture:
+            picture.write(b"edited")
         self.assertEqual(self.picture.read_bytes(), self.png)
 
 

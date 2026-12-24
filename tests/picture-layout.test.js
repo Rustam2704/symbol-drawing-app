@@ -267,3 +267,40 @@ test("a pad without a picture has no place, and a stroke there belongs to none",
   isUntouched();
   assert.equal(layout.list([without, over])[0].place.offsetX, 0);
 });
+
+test("a file that differs only in its time or only in its size has another ground", () => {
+  const { layout, finishStroke, open } = createPad();
+  const picture = makePicture("a.png");
+  open(picture);
+  layout.move(40, 80);
+  finishStroke();
+  for (const change of [{ mtime: 2 }, { size: 11 }]) {
+    open({ ...picture, item: { ...picture.item, ...change } });
+    assert.equal(layout.current.offsetX, 0, JSON.stringify(change));
+  }
+});
+
+test("a move along one axis or another area of the same size lies differently", () => {
+  const { layout, open } = createPad();
+  open(makePicture("a.png"));
+  assert.equal(layout.move(5, 0), true);
+  assert.equal(layout.move(0, 5), true);
+  layout.setCrop(AREA);
+  assert.equal(layout.setCrop({ ...AREA, x: 0 }), true);
+});
+
+test("the restored strokes over one picture still share its place", () => {
+  const before = createPad();
+  const [first, second] = [{}, {}];
+  before.open(makePicture("a.png"));
+  before.finishStroke(first);
+  before.finishStroke(second);
+
+  const { layout, change, open } = createPad({ strokes: [first, second] });
+  layout.restore(before.layout.list([first, second]));
+  open(makePicture("a.png"));
+  layout.move(40, 80);
+  change({ strokes: [second] });
+  assert.deepEqual([layout.current.offsetX, layout.current.offsetY], [40, 80]);
+  assert.equal(layout.list([first, second]).length, 1);
+});

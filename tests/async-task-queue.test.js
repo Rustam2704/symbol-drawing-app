@@ -58,3 +58,34 @@ test("a task that was cleared before it began does not begin", async () => {
   await assert.rejects(task, { name: "AbortError" });
   assert.equal(hasBegun, false);
 });
+
+test("a cleared task that still runs keeps its place until it is over", async () => {
+  const queue = createAsyncTaskQueue({ concurrency: 1 });
+  let release;
+  const first = queue.run(() => new Promise((resolve) => { release = resolve; }));
+  await Promise.resolve();
+  queue.clear();
+  let hasBegun = false;
+  const next = queue.run(() => { hasBegun = true; });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(hasBegun, false);
+  release();
+  await Promise.all([first, next]);
+  assert.equal(hasBegun, true);
+  assert.equal(queue.activeCount, 0);
+});
+
+test("clearing the queue drops every waiting task", async () => {
+  const queue = createAsyncTaskQueue({ concurrency: 1 });
+  let release;
+  const active = queue.run(() => new Promise((resolve) => { release = resolve; }));
+  const begun = [];
+  const waiting = [1, 2, 3].map((value) => queue.run(() => begun.push(value)));
+  const outcomes = Promise.allSettled(waiting);
+  await Promise.resolve();
+  queue.clear();
+  release();
+  await active;
+  assert.deepEqual((await outcomes).map(({ status }) => status), ["rejected", "rejected", "rejected"]);
+  assert.deepEqual(begun, []);
+});

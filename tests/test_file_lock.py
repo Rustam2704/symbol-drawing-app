@@ -251,6 +251,111 @@ class FileLockTests(unittest.TestCase):
             windows.locking = Mock(side_effect=[taken])
             self.assertIsNone(try_hold(self.path))
 
+    @needs_flock
+    def test_the_file_is_removed_while_it_is_still_locked(self):
+        unlink = os.unlink
+        free_at_removal = []
+
+        def look_and_unlink(path):
+            with open(path, "rb") as other_program:
+                try:
+                    file_lock.fcntl.flock(other_program, file_lock.fcntl.LOCK_EX | file_lock.fcntl.LOCK_NB)
+                    free_at_removal.append(True)
+                except BlockingIOError:
+                    free_at_removal.append(False)
+            unlink(path)
+
+        with patch("file_lock.os.unlink", side_effect=look_and_unlink):
+            with hold(self.path):
+                pass
+        self.assertEqual(free_at_removal, [False])
+
+    @needs_flock
+    def test_thread_that_waited_behind_a_refused_try_gets_the_lock(self):
+        open_and_lock = file_lock._open_and_lock
+        taken = Event()
+
+        def run():
+            with hold(self.path):
+                taken.set()
+
+        waiter = Thread(target=run, daemon=True)
+
+        def waiter_arrives_meanwhile(path, wait):
+            if not wait:
+                waiter.start()
+                waiter.join(0.2)
+            return open_and_lock(path, wait)
+
+        with open(self.path, "wb") as other_program:
+            file_lock.fcntl.flock(other_program, file_lock.fcntl.LOCK_EX)
+            with patch("file_lock._open_and_lock", side_effect=waiter_arrives_meanwhile):
+                self.assertIsNone(try_hold(self.path))
+        self.assertTrue(taken.wait(5))
+
+    def test_lock_is_free_after_an_error_that_is_still_kept(self):
+        path = self.path.parent / "missing" / ".lock"
+        try:
+            hold(path)
+        except FileNotFoundError as error:
+            # The traceback keeps the locals of the failed call alive.
+            kept = error
+        path.parent.mkdir()
+        lock = try_hold(path)
+        self.assertIsNotNone(lock, kept)
+        with lock:
+            pass
+
+    @needs_flock
+    def test_no_descriptor_stays_open_where_only_writable_files_are_locked(self):
+        real_flock, real_open = file_lock.fcntl.flock, os.open
+        opened = []
+
+        def flock_of_nfs(descriptor, operation):
+            if file_lock.fcntl.fcntl(descriptor, file_lock.fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY:
+                raise OSError(errno.EBADF, "Bad file descriptor")
+            return real_flock(descriptor, operation)
+
+        def noted_open(*args):
+            opened.append(real_open(*args))
+            return opened[-1]
+
+        with patch("file_lock.fcntl.flock", side_effect=flock_of_nfs), \
+                patch("file_lock.os.open", side_effect=noted_open):
+            with hold(self.path):
+                pass
+        self.assertEqual(len(opened), 2)
+        for descriptor in opened:
+            with self.assertRaises(OSError):
+                os.fstat(descriptor)
+
+    @needs_flock
+    def test_waiter_lets_go_of_the_removed_file(self):
+        flock = file_lock.fcntl.flock
+        waiting = Event()
+
+        def announced(*args):
+            waiting.set()
+            return flock(*args)
+
+        def run():
+            with hold(self.path):
+                pass
+
+        with open(self.path, "wb") as holder:
+            flock(holder, file_lock.fcntl.LOCK_EX)
+            # A second program that waits for the same file.
+            with open(self.path, "rb") as second:
+                with patch("file_lock.fcntl.flock", side_effect=announced):
+                    thread = Thread(target=run, daemon=True)
+                    thread.start()
+                    self.assertTrue(waiting.wait(5))
+                    self.path.unlink()
+                    holder.close()
+                    thread.join(5)
+                # Raises if the waiter still has the lock of the removed file.
+                flock(second, file_lock.fcntl.LOCK_EX | file_lock.fcntl.LOCK_NB)
+
 
 if __name__ == "__main__":
     unittest.main()

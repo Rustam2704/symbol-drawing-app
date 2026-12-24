@@ -736,6 +736,175 @@ class ServerLibraryTests(unittest.TestCase):
                     # The real Windows would not let the folder of the test be removed either.
                     path.chmod(0o700)
 
+    @unittest.skipIf(os.name == "nt", "Windows has no such rights")
+    def test_unfinished_copy_of_a_private_picture_is_never_readable_by_others(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            image = folder / "symbol.png"
+            image.write_bytes(b"original")
+            image.chmod(0o600)
+            fsync = os.fsync
+            seen = []
+
+            def look(descriptor):
+                status = os.fstat(descriptor)
+                if stat.S_ISREG(status.st_mode):
+                    seen.append(status.st_mode & 0o077)
+                fsync(descriptor)
+
+            old = os.umask(0o022)
+            try:
+                with patch("os.fsync", look):
+                    save_cropped_image(folder, image, "image/png", b"cropped")
+            finally:
+                os.umask(old)
+            self.assertEqual(seen, [0, 0])
+
+    def test_capital_letters_of_the_name_stay(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            image = folder / "Symbol.PNG"
+            image.write_bytes(b"original")
+            output, archived = save_cropped_image(folder, image, "image/png", b"cropped")
+            self.assertEqual(names_in(folder), ["Symbol.PNG", ARCHIVE_FOLDER])
+            self.assertEqual(output.read_bytes(), b"cropped")
+            self.assertEqual(names_in(folder / ARCHIVE_FOLDER), ["Symbol.PNG"])
+
+    @unittest.skipIf(os.name == "nt", "links need special rights on Windows")
+    def test_a_dangling_link_holds_its_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            # Never a crop here: taking a held name for a free one would try for ever.
+            (folder / "symbol.png").symlink_to(folder / "gone")
+            self.assertEqual(server_library.get_available_path(folder, "symbol.png").name, "symbol.2.png")
+            (folder / "symbol.2.png").symlink_to(folder / "gone")
+            self.assertEqual(server_library.get_available_path(folder, "symbol.png").name, "symbol.3.png")
+
+    def test_without_hard_links_a_name_taken_meanwhile_is_not_replaced(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            source = folder / "finished.tmp"
+            source.write_bytes(b"cropped")
+            taken = folder / "symbol.png"
+            taken.write_bytes(b"somebody else's")
+            refused = OSError(errno.EPERM, "Operation not permitted")
+            with patch("server_library.os.link", side_effect=refused):
+                with self.assertRaises(FileExistsError):
+                    server_library.take_name(source, taken)
+            self.assertEqual(taken.read_bytes(), b"somebody else's")
+            self.assertEqual(source.read_bytes(), b"cropped")
+
+    def test_equal_file_numbers_do_not_make_a_second_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            source = folder / "finished.tmp"
+            source.write_bytes(b"cropped")
+            taken = folder / "symbol.png"
+            taken.write_bytes(b"somebody else's")
+            refused = OSError(errno.EPERM, "Operation not permitted")
+            # A file system without hard links that gives every file the same number.
+            with patch("server_library.os.link", side_effect=refused), \
+                    patch("os.path.samestat", return_value=True):
+                with self.assertRaises(FileExistsError):
+                    server_library.take_name(source, taken)
+            self.assertEqual(taken.read_bytes(), b"somebody else's")
+            self.assertEqual(source.read_bytes(), b"cropped")
+
+    def test_without_hard_links_a_failed_rename_leaves_no_empty_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            image = folder / "symbol.svg"
+            image.write_bytes(b"original")
+            refused = OSError(errno.EPERM, "Operation not permitted")
+            broken = OSError(errno.EIO, "Input/output error")
+            with patch("server_library.os.link", side_effect=refused), \
+                    patch("server_library.os.replace", side_effect=broken):
+                with self.assertRaisesRegex(OSError, "Input/output error"):
+                    save_cropped_image(folder, image, "image/png", b"cropped")
+            self.assertEqual(names_in(folder), ["symbol.svg"])
+            self.assertEqual(image.read_bytes(), b"original")
+
+    def test_next_crop_removes_only_names_that_a_crop_makes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            image = folder / "symbol.png"
+            image.write_bytes(b"original")
+            archive = folder / ARCHIVE_FOLDER
+            archive.mkdir()
+            mine = [
+                folder / ".cropped-notes.tmp",
+                folder / f".cropped-{'0' * 32}.tmp.png",
+                archive / ".crop-notes.tmp",
+                archive / f".crop-{'0' * 32}.tmp.png",
+            ]
+            for path in mine:
+                path.write_bytes(b"not made by a crop")
+            save_cropped_image(folder, image, "image/png", b"cropped")
+            self.assertEqual([path.exists() for path in mine], [True] * 4)
+
+    def test_failed_crop_keeps_an_empty_archive_folder_that_was_there(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            image = folder / "symbol.png"
+            image.write_bytes(b"original")
+            (folder / ARCHIVE_FOLDER).mkdir()
+            with self.assertRaisesRegex(ValueError, "changed by another program"):
+                save_cropped_image(folder, image, "image/png", b"cropped", "0-0-0")
+            self.assertEqual(names_in(folder), [ARCHIVE_FOLDER, "symbol.png"])
+
+    def test_crop_goes_on_when_the_archive_folder_vanishes_before_the_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            image = folder / "symbol.png"
+            image.write_bytes(b"original")
+            hold = server_library.hold
+            calls = []
+
+            def vanishing(path):
+                calls.append(path)
+                if len(calls) == 1:
+                    # Another crop has failed and removed the folder it had made.
+                    path.parent.rmdir()
+                return hold(path)
+
+            with patch("server_library.hold", side_effect=vanishing):
+                output, archived = save_cropped_image(folder, image, "image/png", b"cropped")
+            self.assertEqual(output.read_bytes(), b"cropped")
+            self.assertEqual(archived.read_bytes(), b"original")
+
+    def test_gif_becomes_png_whatever_the_crop_calls_itself(self):
+        for name in ("symbol.gif", "symbol.svg"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                folder = Path(directory)
+                image = folder / name
+                image.write_bytes(b"original")
+                output, _ = save_cropped_image(folder, image, "image/jpeg", b"cropped")
+                self.assertEqual(output.name, "symbol.png")
+                self.assertFalse(image.exists())
+
+    def test_file_that_vanishes_while_listed_does_not_hide_the_others(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            for name in ("gone.png", "symbol.png"):
+                (folder / name).write_bytes(b"content")
+            make_item = server_library.make_item
+
+            def vanishing(path):
+                if path.name == "gone.png":
+                    path.unlink()
+                return make_item(path)
+
+            with patch("server_library.make_item", side_effect=vanishing):
+                self.assertEqual([item["name"] for item in list_library_items(folder)], ["symbol.png"])
+
+    @unittest.skipUnless(sys.platform == "linux", "other systems refuse such a name")
+    def test_name_that_is_not_text_does_not_hide_the_others(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / os.fsdecode(b"\xff.png")).write_bytes(b"content")
+            (folder / "symbol.png").write_bytes(b"content")
+            self.assertEqual([item["name"] for item in list_library_items(folder)], ["symbol.png"])
+
 
 class ServerTests(unittest.TestCase):
     @classmethod

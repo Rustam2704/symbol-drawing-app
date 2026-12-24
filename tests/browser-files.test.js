@@ -14,10 +14,12 @@ function memoryDirectory(name, contents = {}) {
   const failing = new Map();
   const aborted = [];
   let clock = 1000;
+  // Set by a test to do something in the middle of a read or a write.
+  const hooks = {};
 
-  function put(fileName, parts) {
+  function put(fileName, parts, date) {
     clock += 1;
-    files.set(fileName, new File(parts, fileName, { lastModified: clock }));
+    files.set(fileName, new File(parts, fileName, { lastModified: date ?? clock }));
   }
 
   function fileHandle(fileName) {
@@ -25,6 +27,7 @@ function memoryDirectory(name, contents = {}) {
       kind: "file",
       name: fileName,
       getFile: async () => {
+        await hooks.read?.();
         if (unreadable.has(fileName) || !files.has(fileName)) throw new DOMException("gone", "NotFoundError");
         return files.get(fileName);
       },
@@ -32,6 +35,7 @@ function memoryDirectory(name, contents = {}) {
         const parts = [];
         return {
           write: async (content) => {
+            hooks.write?.(fileName);
             if (failing.get(fileName) === "write") throw new DOMException("disk full", "QuotaExceededError");
             parts.push(content);
           },
@@ -50,7 +54,9 @@ function memoryDirectory(name, contents = {}) {
     unreadable,
     failing,
     aborted,
-    put: (fileName, text) => put(fileName, [text]),
+    put: (fileName, text, date) => put(fileName, [text], date),
+    hooks,
+    date: (fileName) => files.get(fileName).lastModified,
     async texts() {
       const entries = await Promise.all([...files].map(async ([fileName, file]) => [fileName, await file.text()]));
       return Object.fromEntries(entries);
@@ -270,6 +276,20 @@ test("a crop that becomes PNG never replaces another picture", async () => {
   assert.deepEqual(await directory.directories.get(ARCHIVE).texts(), { "symbol.svg": "<svg/>" });
 });
 
+// The browser's file input: a click hands over what "picked" gives at that moment.
+function fileInput(picked) {
+  return {
+    createElement: () => {
+      const listeners = {};
+      return {
+        files: picked(),
+        addEventListener(type, listener) { listeners[type] = listener; },
+        click() { listeners.change(); },
+      };
+    },
+  };
+}
+
 // A browser without direct access to folders hands over a list of files.
 function selectFiles(paths, manifest = setManifest("yozai")) {
   const selected = paths.map((path) => ({
@@ -280,16 +300,7 @@ function selectFiles(paths, manifest = setManifest("yozai")) {
   }));
   return createHarness([], {
     windowRef: {},
-    documentRef: {
-      createElement: () => {
-        const listeners = {};
-        return {
-          files: selected,
-          addEventListener(type, listener) { listeners[type] = listener; },
-          click() { listeners.change(); },
-        };
-      },
-    },
+    documentRef: fileInput(() => selected),
   }).browserFiles;
 }
 
@@ -386,4 +397,182 @@ test("a failed write removes only its own copy, and none if the file itself was 
   directory.failing.set("symbol.png", "cut");
   await assert.rejects(browserFiles.saveCrop(items["symbol.png"], "cropped"), /not written completely/);
   assert.deepEqual(await archive.texts(), { "symbol.png": "older", "symbol-2.png": "original" });
+});
+
+test("a crop is refused when only the size tells that the file has changed", async () => {
+  const directory = memoryDirectory("practice", { "symbol.png": "original" });
+  const { browserFiles, items } = await openFolder(directory);
+  directory.put("symbol.png", "longer contents", directory.date("symbol.png"));
+  await assert.rejects(browserFiles.saveCrop(items["symbol.png"], "cropped"), /has changed since/);
+  assert.deepEqual(await directory.texts(), { "symbol.png": "longer contents" });
+});
+
+test("the archived original stays when the file changed during a failed crop", async () => {
+  for (const [text, sameDate] of [["ORIGINAL", false], ["cut", true]]) {
+    const directory = memoryDirectory("practice", { "symbol.png": "original" });
+    const { browserFiles, items } = await openFolder(directory);
+    const date = directory.date("symbol.png");
+    directory.hooks.write = () => {
+      directory.put("symbol.png", text, sameDate ? date : undefined);
+      throw new Error("failed");
+    };
+    await assert.rejects(browserFiles.saveCrop(items["symbol.png"], "cropped"), /failed/);
+    assert.deepEqual(await directory.directories.get(ARCHIVE).texts(), { "symbol.png": "original" });
+  }
+});
+
+test("a failed crop keeps an archive folder that was there before", async () => {
+  const directory = memoryDirectory("practice", { "symbol.png": "original" });
+  await directory.getDirectoryHandle(ARCHIVE, { create: true });
+  const { browserFiles, items } = await openFolder(directory);
+  directory.failing.set("symbol.png", "write");
+  await assert.rejects(browserFiles.saveCrop(items["symbol.png"], "cropped"), { name: "QuotaExceededError" });
+  assert.equal(directory.directories.has(ARCHIVE), true);
+});
+
+test("a folder with the wanted name makes the new file take a number", async () => {
+  const directory = memoryDirectory("practice", { "symbol.svg": "<svg/>" });
+  await directory.getDirectoryHandle("symbol.png", { create: true });
+  const { browserFiles, items } = await openFolder(directory);
+  const saved = await browserFiles.saveCrop(items["symbol.svg"], "cropped");
+  assert.equal(saved.item.name, "symbol-2.png");
+});
+
+test("a name that cannot be checked is not taken for free", async () => {
+  const directory = memoryDirectory("practice", { "symbol.svg": "<svg/>", "symbol.png": "neighbour" });
+  const { browserFiles, items } = await openFolder(directory);
+  const getFileHandle = directory.getFileHandle;
+  directory.getFileHandle = async (name, options) => {
+    if (name === "symbol.png" && !options?.create) throw new DOMException("locked", "NotReadableError");
+    return getFileHandle(name, options);
+  };
+  await assert.rejects(browserFiles.saveCrop(items["symbol.svg"], "cropped"), { name: "NotReadableError" });
+  assert.deepEqual(await directory.texts(), { "symbol.svg": "<svg/>", "symbol.png": "neighbour" });
+});
+
+test("a crop that is not PNG, or of a .PNG file, keeps the file name", async () => {
+  for (const [name, croppedType] of [["symbol.jpg", "image/jpeg"], ["symbol.PNG", "image/png"]]) {
+    const directory = memoryDirectory("practice", { [name]: "original" });
+    const { browserFiles, items } = await openFolder(directory, { croppedType });
+    await browserFiles.saveCrop(items[name], "cropped");
+    assert.deepEqual(await directory.texts(), { [name]: "cropped" });
+  }
+});
+
+test("an old file that cannot be removed is reported", async () => {
+  const directory = memoryDirectory("practice", { "symbol.svg": "<svg/>" });
+  const { browserFiles, items } = await openFolder(directory);
+  directory.removeEntry = async () => { throw new DOMException("locked", "NoModificationAllowedError"); };
+  const saved = await browserFiles.saveCrop(items["symbol.svg"], "cropped");
+  assert.equal(saved.leftover, "symbol.svg");
+});
+
+test("the original is archived beside its picture, not in the folder shown now", async () => {
+  const first = memoryDirectory("first", { "symbol.svg": "<svg/>" });
+  const second = memoryDirectory("second", {});
+  const { browserFiles } = createHarness([first, second]);
+  await browserFiles.chooseFolder();
+  const [item] = (await browserFiles.scan()).items;
+  await browserFiles.chooseFolder();
+  await browserFiles.saveCrop(item, "cropped");
+  assert.deepEqual(await second.texts(), {});
+  assert.equal(second.directories.size, 0);
+  assert.deepEqual(await first.directories.get(ARCHIVE).texts(), { "symbol.svg": "<svg/>" });
+});
+
+test("an older scan that ends last does not take the newer list's addresses", async () => {
+  const directory = memoryDirectory("practice", { "symbol.png": "png" });
+  const { browserFiles, revoked } = createHarness([directory]);
+  await browserFiles.chooseFolder();
+  let release;
+  directory.hooks.read = () => new Promise((resolve) => { release = resolve; });
+  const olderScan = browserFiles.scan();
+  await new Promise((resolve) => { setTimeout(resolve, 0); });
+  directory.hooks.read = undefined;
+  const newer = await browserFiles.scan();
+  release();
+  const older = await olderScan;
+  assert.notEqual(older.items[0].url, newer.items[0].url);
+  assert.deepEqual(revoked, [older.items[0].url]);
+});
+
+test("a failed scan leaves the shown list's addresses", async () => {
+  const directory = memoryDirectory("practice", { "symbol.png": "png" });
+  const { browserFiles, revoked } = createHarness([directory]);
+  await browserFiles.chooseFolder();
+  await browserFiles.scan();
+  directory.values = () => { throw new DOMException("gone", "NotFoundError"); };
+  await assert.rejects(browserFiles.scan());
+  assert.deepEqual(revoked, []);
+});
+
+test("a font folder that cannot be read does not hide the others", async () => {
+  const set = memoryDirectory("Lesson", { "manifest.json": setManifest("a", "b") });
+  const broken = await set.getDirectoryHandle("a", { create: true });
+  broken.values = () => { throw new DOMException("gone", "NotFoundError"); };
+  (await set.getDirectoryHandle("b", { create: true })).put("001.png", "b");
+  const { items } = await openFolder(set);
+  assert.deepEqual(Object.keys(items), ["001.png"]);
+});
+
+test("a manifest without characters or without lists of entries names no font", async () => {
+  for (const manifest of ['{"files": {"extra": []}}', '{"characters": [], "files": {"extra": "x"}}']) {
+    const project = memoryDirectory("project", { "manifest.json": manifest, "icon.png": "icon" });
+    (await project.getDirectoryHandle("extra", { create: true })).put("logo.png", "logo");
+    const { items } = await openFolder(project);
+    assert.deepEqual(Object.keys(items), ["icon.png"]);
+  }
+});
+
+test("the archive is never a font, even when a manifest names it", async () => {
+  const set = memoryDirectory("Lesson", { "manifest.json": setManifest(ARCHIVE) });
+  (await set.getDirectoryHandle(ARCHIVE, { create: true })).put("001.png", "original");
+  const { items } = await openFolder(set);
+  assert.deepEqual(Object.keys(items), []);
+});
+
+test("a list of files leaves out deeper folders and obeys only the top manifest", async () => {
+  const deep = selectFiles(["Lesson/manifest.json", "Lesson/yozai/old/001.png", "Lesson/yozai/001.png"]);
+  await deep.chooseFolder();
+  assert.deepEqual((await deep.scan()).items.map((item) => item.folder), ["Lesson/yozai"]);
+  const nested = selectFiles(["Lesson/sub/manifest.json", "Lesson/yozai/001.png"]);
+  await nested.chooseFolder();
+  assert.deepEqual((await nested.scan()).items, []);
+});
+
+test("a cancelled choice leaves the former one, a new choice replaces it", async () => {
+  let picked = [];
+  const directory = memoryDirectory("practice", { "symbol.png": "png" });
+  let cancelPicker = false;
+  const { browserFiles } = createHarness([], {
+    windowRef: {
+      showDirectoryPicker: async () => {
+        if (cancelPicker) throw new DOMException("closed", "AbortError");
+        return directory;
+      },
+    },
+    documentRef: fileInput(() => picked),
+  });
+  const names = async () => (await browserFiles.scan()).items.map((item) => item.name);
+  await browserFiles.chooseFolder();
+  cancelPicker = true;
+  await assert.rejects(browserFiles.chooseFolder(), { name: "AbortError" });
+  assert.equal(await browserFiles.chooseFiles(), false);
+  assert.deepEqual(await names(), ["symbol.png"]);
+  picked = [new File(["x"], "picked.png")];
+  assert.equal(await browserFiles.chooseFiles(), true);
+  assert.deepEqual(await names(), ["picked.png"]);
+});
+
+test("a cancelled folder input leaves the former choice", async () => {
+  let picked = [new File(["x"], "picked.png")];
+  const { browserFiles } = createHarness([], {
+    windowRef: {},
+    documentRef: fileInput(() => picked),
+  });
+  await browserFiles.chooseFolder();
+  picked = [];
+  assert.equal(await browserFiles.chooseFolder(), false);
+  assert.equal(await browserFiles.chooseFiles(), false);
+  assert.equal((await browserFiles.scan()).items.length, 1);
 });

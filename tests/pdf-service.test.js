@@ -164,3 +164,31 @@ test("a missing PDF library is reported", async () => {
   const service = createPdfService({ pdfLibrary: undefined, workerSrc: "worker.js" });
   await assert.rejects(service.readBuffer(new ArrayBuffer(1)), /PDF support did not load/);
 });
+
+test("a page asked for with a signal already given up is not waited for", async () => {
+  const service = createPdfService({ pdfLibrary: undefined });
+  const controller = new AbortController();
+  controller.abort();
+  const drawing = service.renderPageCanvas({ getPage: () => new Promise(() => {}) }, 1, 1, { signal: controller.signal });
+  const late = new Promise((resolve) => { setTimeout(resolve, 100, "still waiting"); });
+  const outcome = await Promise.race([drawing.then(() => "drawn", (error) => error.name), late]);
+  assert.equal(outcome, "AbortError");
+});
+
+test("a page before the first one opens the first", async () => {
+  const pages = [];
+  const documentProxy = {
+    numPages: 2,
+    getPage: async (number) => {
+      pages.push(number);
+      return { getViewport: () => ({}), render: () => ({ promise: Promise.resolve() }), cleanup() {} };
+    },
+  };
+  const service = createPdfService({
+    pdfLibrary: { getDocument: () => ({ promise: Promise.resolve(documentProxy) }) },
+    canvasToImage: async () => null,
+    documentRef: { baseURI: "http://localhost/", createElement: () => ({ getContext: () => ({}) }) },
+  });
+  assert.equal((await service.readBuffer(new ArrayBuffer(1), 0)).pageNumber, 1);
+  assert.deepEqual(pages, [1]);
+});
