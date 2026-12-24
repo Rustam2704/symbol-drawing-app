@@ -1,4 +1,5 @@
 import { PaddleOCR } from "/vendor/paddleocr/index.mjs";
+import { listReadings } from "/modules/photo-readings.js";
 import { ensureTabIdentity } from "/modules/tab-identity.js";
 
 // The drawing pad finds its newest drawing by it, also when this page was the first of the tab.
@@ -153,39 +154,27 @@ function groundOf(bitmap) {
   return drawn && light / drawn > 160 ? "#000000" : "#ffffff";
 }
 
-function drawOnGround(bitmap, ground, width, height, filter = "none") {
+function drawOnGround(bitmap, ground, { width, height, border, filter }) {
   const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = width + 2 * border;
+  canvas.height = height + 2 * border;
   const context = canvas.getContext("2d", { willReadFrequently: true });
   context.fillStyle = ground;
-  context.fillRect(0, 0, width, height);
+  context.fillRect(0, 0, canvas.width, canvas.height);
   context.filter = filter;
   context.imageSmoothingEnabled = true;
   context.imageSmoothingQuality = "high";
-  context.drawImage(bitmap, 0, 0, width, height);
+  context.drawImage(bitmap, border, border, width, height);
   return canvas;
 }
 
-// The picture as it is and an enhanced one: the better reading of the two is taken.
+// The picture in every size the reader is to try: the best reading of them is taken.
 async function readingsOf(file) {
   const bitmap = await createImageBitmap(file);
   try {
-    // Small print is enlarged; a photo from a phone is large already and would not fit in memory.
-    const minimumWidth = 1600;
-    const maximumSide = 4000;
-    const scale = Math.min(
-      Math.max(2, minimumWidth / bitmap.width),
-      maximumSide / Math.max(bitmap.width, bitmap.height),
-    );
     const ground = groundOf(bitmap);
-    return [
-      drawOnGround(bitmap, ground, bitmap.width, bitmap.height),
-      drawOnGround(
-        bitmap, ground, Math.round(bitmap.width * scale), Math.round(bitmap.height * scale),
-        "grayscale(1) contrast(1.65) brightness(1.08)",
-      ),
-    ];
+    return listReadings(bitmap.width, bitmap.height)
+      .map((reading) => drawOnGround(bitmap, ground, reading));
   } finally {
     bitmap.close();
   }
