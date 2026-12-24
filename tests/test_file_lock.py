@@ -136,7 +136,6 @@ class FileLockTests(unittest.TestCase):
         self.assertEqual(named, [True])
 
     @needs_flock
-    @needs_flock
     def test_file_system_that_locks_only_files_opened_for_writing_still_proves_death(self):
         real_flock = file_lock.fcntl.flock
 
@@ -152,6 +151,25 @@ class FileLockTests(unittest.TestCase):
                 self.assertIsNone(try_hold(self.path))
         self.assertFalse(self.path.exists())
 
+    @needs_flock
+    def test_lock_file_of_another_user_on_such_a_file_system_gives_no_lock_and_no_error(self):
+        self.path.write_bytes(b"")
+        real_open = os.open
+
+        def open_as_a_stranger(path, flags, *rest):
+            if flags & os.O_ACCMODE != os.O_RDONLY:
+                raise PermissionError(errno.EACCES, "Permission denied", str(path))
+            return real_open(path, flags, *rest)
+
+        refused = OSError(errno.EBADF, "Bad file descriptor")
+        with patch("file_lock.fcntl.flock", side_effect=refused), \
+                patch("file_lock.os.open", side_effect=open_as_a_stranger):
+            with hold(self.path) as lock:
+                self.assertFalse(lock.proves_death)
+        # Not made by this call and not proven to be nobody's: it stays.
+        self.assertTrue(self.path.exists())
+
+    @needs_flock
     def test_file_system_without_locks_keeps_only_threads_out_and_says_so(self):
         refused = OSError(errno.ENOLCK, "No locks available")
         with patch("file_lock.fcntl.flock", side_effect=refused):
