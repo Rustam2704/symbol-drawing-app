@@ -113,7 +113,8 @@ export function createPictureLayout() {
         place = resize(fitted, { fit: visibleArea }, picture);
         if (stored) recorded = fitted;
       }
-      begun = null;
+      // A change that is under way goes on over this picture, from where it lies now.
+      if (begun) begun = { shown, ground, place, recorded };
     },
 
     // To be called when the pad is without a picture.
@@ -161,10 +162,11 @@ export function createPictureLayout() {
 
     // Around what the user does in one go and may not have meant (a press on the scale that the
     // system takes away to scroll the page). `cancelChange` puts the picture where it lay at
-    // `beginChange`, with the very numbers: undoing the steps one by one would only come near
-    // them. It answers false and does nothing when that place is not there to go back to: no
-    // change was begun, or another picture came since, or strokes came or went and the place
-    // is theirs now. A press may be taken away more than once, a finger at a time.
+    // `beginChange` or, when it came later, where it lay when it came, with the very numbers:
+    // undoing the steps one by one would only come near them. It answers false and leaves the
+    // picture where it lies when that place is not there to go back to: no change was begun, or
+    // strokes came or went since and the place is theirs now. A press may be taken away more than
+    // once, a finger at a time. Whoever shows the scale shows that of the picture afterwards.
     beginChange() {
       begun = { shown, ground, place, recorded };
     },

@@ -133,13 +133,32 @@ function discardPaddleOcr(ocr) {
 }
 
 // The reader drops transparency: dark text on a transparent ground (a picture saved from notes or
-// from an editor) would be black on black for it. So it gets every picture drawn on white.
-function drawOnWhite(bitmap, width, height, filter = "none") {
+// from an editor) would be black on black for it. So it gets every picture drawn on a ground that
+// what is drawn in the picture stands out against: white, or black under a light drawing.
+function groundOf(bitmap) {
+  const side = 64;
+  const probe = document.createElement("canvas");
+  probe.width = side;
+  probe.height = side;
+  const context = probe.getContext("2d", { willReadFrequently: true });
+  context.drawImage(bitmap, 0, 0, side, side);
+  const { data } = context.getImageData(0, 0, side, side);
+  let light = 0;
+  let drawn = 0;
+  for (let index = 0; index < data.length; index += 4) {
+    const alpha = data[index + 3];
+    light += alpha * (0.299 * data[index] + 0.587 * data[index + 1] + 0.114 * data[index + 2]);
+    drawn += alpha;
+  }
+  return drawn && light / drawn > 160 ? "#000000" : "#ffffff";
+}
+
+function drawOnGround(bitmap, ground, width, height, filter = "none") {
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
   const context = canvas.getContext("2d", { willReadFrequently: true });
-  context.fillStyle = "#ffffff";
+  context.fillStyle = ground;
   context.fillRect(0, 0, width, height);
   context.filter = filter;
   context.imageSmoothingEnabled = true;
@@ -159,10 +178,11 @@ async function readingsOf(file) {
       Math.max(2, minimumWidth / bitmap.width),
       maximumSide / Math.max(bitmap.width, bitmap.height),
     );
+    const ground = groundOf(bitmap);
     return [
-      drawOnWhite(bitmap, bitmap.width, bitmap.height),
-      drawOnWhite(
-        bitmap, Math.round(bitmap.width * scale), Math.round(bitmap.height * scale),
+      drawOnGround(bitmap, ground, bitmap.width, bitmap.height),
+      drawOnGround(
+        bitmap, ground, Math.round(bitmap.width * scale), Math.round(bitmap.height * scale),
         "grayscale(1) contrast(1.65) brightness(1.08)",
       ),
     ];

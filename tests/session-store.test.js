@@ -943,6 +943,30 @@ test("the tab that drew does not put its earlier state over what another tab has
   }
 });
 
+test("a change that the shared storage did not take still waits after a reload", (t) => {
+  t.mock.method(console, "warn", () => {});
+  for (const kind of BROWSERS) {
+    for (const who of ["drawer", "guest"]) {
+      const { shared, openTab, tab } = browserWithDrawing(kind);
+      const page = who === "drawer" ? tab.openPage() : openTab().openPage();
+      load(page);
+      const accept = shared.setItem;
+      shared.setItem = refuse;
+      assert.deepEqual(movePictureOn(page, 77), { reload: "kept", nextOpening: "failed" }, `${kind}, ${who}`);
+
+      const reloaded = page.reload();
+      assertPlace(reloaded.session, 77, `${kind}, ${who}`);
+      // Still not there, and still told.
+      assert.deepEqual(load(reloaded), { reload: "kept", nextOpening: "failed" }, `${kind}, ${who}`);
+      assertPlace(recordOf(shared), 0, `${kind}, ${who}`);
+      shared.setItem = accept;
+      assert.deepEqual(load(reloaded), KEPT, `${kind}, ${who}`);
+      assertPlace(recordOf(shared), 77, `${kind}, ${who}`);
+      assertPlace(openTab().openPage().session, 77, `${kind}, ${who}`);
+    }
+  }
+});
+
 test("the pens of a theme are changed under another tab's drawing as one", () => {
   for (const kind of BROWSERS) {
     const { shared, openTab } = browserWithDrawing(kind);

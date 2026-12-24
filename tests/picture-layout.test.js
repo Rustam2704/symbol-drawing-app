@@ -432,14 +432,18 @@ test("nothing is taken back when the place of the beginning is not there to go b
   open(makePicture("a.png"));
   assert.equal(layout.cancelChange(), false);
 
-  // Another picture came meanwhile: its place is none that was before.
+  // Another picture came meanwhile, with a place of its own: the change goes back to that.
+  const kept = { crop: AREA, fit: LYING, zoom: 2.5, offsetX: 7.5, offsetY: -3.25 };
   layout.beginChange();
   layout.setZoom(3);
-  open(makePicture("b.png"));
-  layout.setZoom(5);
+  open(makePicture("b.png"), kept);
   const arrived = layout.current;
-  assert.equal(layout.cancelChange(), false);
+  layout.setZoom(5);
+  assert.notDeepEqual(layout.record, kept);
+  assert.equal(layout.cancelChange(), true);
   assert.deepEqual(layout.current, arrived);
+  assert.deepEqual(layout.record, kept);
+  assert.equal(layout.current.zoom, 2.5);
 
   // The strokes over the picture came back meanwhile (an undone deletion): the place is theirs.
   const stroke = {};

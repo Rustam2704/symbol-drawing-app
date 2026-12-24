@@ -227,9 +227,9 @@ export function createSessionStore({
   // The content that this store read or stored last and its lineage, null when there was none.
   let content = null;
   let lineage = null;
-  // The content up to which the changes of this page are in the shared record, null when there was
-  // none: `content`, but for a change that the shared record has not taken. Such a change waits only
-  // as long as this page lives: after a reload it is part of what was read.
+  // The content up to which the changes of this page are in the shared record, null when none of
+  // it is: `content`, but for a change that the shared record has not taken. After a reload all of
+  // such a record waits: the tab's record tells that it was not taken, but not which part.
   let sharedContent = null;
   // The name of this page in the versions that it makes, and how many it has stored.
   const page = createRandomName();
@@ -398,7 +398,8 @@ export function createSessionStore({
           const session = readSession(saved);
           remember(saved, session.strokes);
           content = describe(saved, held.revision);
-          sharedContent = content;
+          // A record with the right to replace the shared one was not taken there: all of it waits.
+          sharedContent = saved.replaces ? null : content;
           lineage = tab === null ? null : readLineage(saved);
           return session;
         } catch {
