@@ -50,6 +50,9 @@ export function createPictureLayout() {
   let shown = null;
   let place = null;
   let ground = null;
+  // The place as a record of the drawing gave it, as long as only the window has changed since:
+  // null once the user has moved the picture or strokes hold it.
+  let recorded = null;
 
   function findGround(strokes) {
     for (const stroke of strokes) {
@@ -70,10 +73,24 @@ export function createPictureLayout() {
     return !isSamePlace(former, next, shown);
   }
 
+  // What the user does to the picture: from then on the place is the user's own.
+  function changePlace(next) {
+    const isMoved = setPlace(next);
+    if (isMoved) recorded = null;
+    return isMoved;
+  }
+
   return {
     // Null without a picture.
     get current() {
       return shown && { ...place, scale: getScale(place, shown) };
+    },
+
+    // The place as a record of the drawing keeps it, null without a picture. A picture that nobody
+    // has touched since its place was read from a record keeps the very numbers that were read,
+    // whatever size the window has now: a page that changes nothing stores nothing new.
+    get record() {
+      return shown && (recorded || place);
     },
 
     // To be called when a picture is put on the pad, also when it is the same one again. Without
@@ -82,12 +99,15 @@ export function createPictureLayout() {
     show(picture, { strokes, visibleArea, zoom, stored = null }) {
       shown = picture;
       ground = findGround(strokes);
+      recorded = null;
       if (ground) {
         place = ground.place;
         return;
       }
       const start = stored || { crop: null, fit: null, zoom, offsetX: 0, offsetY: 0 };
-      place = resize({ ...start, fit: start.fit || visibleArea }, { fit: visibleArea }, picture);
+      const fitted = { ...start, fit: start.fit || visibleArea };
+      place = resize(fitted, { fit: visibleArea }, picture);
+      if (stored) recorded = fitted;
     },
 
     // To be called when the pad is without a picture.
@@ -95,6 +115,7 @@ export function createPictureLayout() {
       shown = null;
       place = null;
       ground = null;
+      recorded = null;
     },
 
     // To be called when a stroke is finished, before `follow` gets it among the strokes.
@@ -102,6 +123,7 @@ export function createPictureLayout() {
       if (!shown) return;
       ground ||= { item: shown.item, page: shown.page, place };
       groundsByStroke.set(stroke, ground);
+      recorded = null;
     },
 
     // To be called when the strokes on the pad or the window change. `isDrawing` tells of a stroke
@@ -110,21 +132,24 @@ export function createPictureLayout() {
     follow({ strokes, isDrawing = false, visibleArea }) {
       if (!shown) return false;
       ground = findGround(strokes);
-      if (ground) return setPlace(ground.place);
+      if (ground) {
+        recorded = null;
+        return setPlace(ground.place);
+      }
       return !isDrawing && setPlace(resize(place, { fit: visibleArea }, shown));
     },
 
     // What the user does to the picture. Under strokes this is remembered for them.
     move(x, y) {
-      return Boolean(shown) && setPlace({ ...place, offsetX: place.offsetX + x, offsetY: place.offsetY + y });
+      return Boolean(shown) && changePlace({ ...place, offsetX: place.offsetX + x, offsetY: place.offsetY + y });
     },
 
     setZoom(zoom) {
-      return Boolean(shown) && setPlace(resize(place, { zoom }, shown));
+      return Boolean(shown) && changePlace(resize(place, { zoom }, shown));
     },
 
     setCrop(crop) {
-      return Boolean(shown) && setPlace({ ...place, crop, offsetX: 0, offsetY: 0 });
+      return Boolean(shown) && changePlace({ ...place, crop, offsetX: 0, offsetY: 0 });
     },
 
     // The memory of the drawing as a list of { item, page, place, strokes }, to be stored with it

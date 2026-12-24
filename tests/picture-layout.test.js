@@ -304,3 +304,52 @@ test("the restored strokes over one picture still share its place", () => {
   assert.deepEqual([layout.current.offsetX, layout.current.offsetY], [40, 80]);
   assert.equal(layout.list([first, second]).length, 1);
 });
+
+test("a picture that nobody has touched since its place was read is recorded as it was read", () => {
+  const stored = { crop: AREA, fit: UPRIGHT, zoom: 1, offsetX: 40, offsetY: 80 };
+  const { layout, change, open } = createPad({ visibleArea: LYING, zoom: 3 });
+  open(makePicture("a.png"), stored);
+  assert.deepEqual(layout.record, stored);
+
+  // Another window: the picture lies anew, its record stays.
+  change({ visibleArea: { width: 500, height: 700 } });
+  change({ visibleArea: UPRIGHT });
+  assert.deepEqual(layout.record, stored);
+  assert.equal(layout.current.fit, UPRIGHT);
+
+  // What changes nothing leaves it, too.
+  assert.equal(layout.move(0, 0), false);
+  assert.equal(layout.setZoom(1), false);
+  assert.deepEqual(layout.record, stored);
+});
+
+test("what the user does to a picture goes into its record", () => {
+  const stored = { crop: null, fit: UPRIGHT, zoom: 1, offsetX: 40, offsetY: 80 };
+  const acts = [
+    ({ layout }) => layout.move(5, 0),
+    ({ layout }) => layout.setZoom(2),
+    ({ layout }) => layout.setCrop(AREA),
+    ({ finishStroke }) => finishStroke(),
+  ];
+  for (const act of acts) {
+    const pad = createPad({ visibleArea: LYING });
+    pad.open(makePicture("a.png"), stored);
+    act(pad);
+    assert.deepEqual(pad.layout.record, placeOf(pad.layout));
+    assert.equal(pad.layout.record.fit, LYING);
+  }
+});
+
+test("a record follows the picture that is on the pad", () => {
+  const { layout, open } = createPad({ visibleArea: LYING });
+  assert.equal(layout.record, null);
+  // A record of an earlier time tells no fit: it gets the window in which it was read.
+  open(makePicture("a.png"), { crop: null, fit: null, zoom: 2, offsetX: 0, offsetY: 0 });
+  assert.deepEqual(layout.record, { crop: null, fit: LYING, zoom: 2, offsetX: 0, offsetY: 0 });
+  // Another picture, opened by the user: nothing was read for it.
+  open(makePicture("b.png"));
+  assert.deepEqual(layout.record, placeOf(layout));
+  layout.clear();
+  assert.equal(layout.record, null);
+});
+

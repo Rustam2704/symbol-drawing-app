@@ -282,7 +282,7 @@ function saveSession() {
     recentColors: state.recentColors,
     folder: folderChoice.remembered,
     picture: item && item.source !== "browser"
-      ? makePictureRecord({ item, page: state.pdfPage, place: pictureLayout.current })
+      ? makePictureRecord({ item, page: state.pdfPage, place: pictureLayout.record })
       : awaitedPicture,
   });
   const warning = getStorageWarning(outcome);
