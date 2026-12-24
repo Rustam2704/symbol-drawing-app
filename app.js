@@ -9,16 +9,18 @@ import { fillCanvas, renderImageContained, resizeCanvasToDisplaySize } from "./m
 import { createSettingsStore, THEME_COLORS } from "./modules/app-settings.js";
 import { findAutoCropBox } from "./modules/auto-crop.js";
 import {
-  clampPointToRect,
+  createCropFrame,
+  makeCornerFrame,
+  makeSquareFrame,
+  roundAreaFrame,
+  roundSquareFrame,
+} from "./modules/crop-frame.js";
+import {
   cropTouchesImage,
   fitFileCropPreview,
   fitImagePreview,
   imageCropToPreviewRect,
   imageSquareToPreviewRect,
-  makeCenteredSquare,
-  makeRect,
-  previewRectToImageCrop,
-  previewSquareToImageCrop,
 } from "./modules/crop-geometry.js";
 import { renderAreaCropPreview, renderFileCropPreview } from "./modules/crop-preview-renderer.js";
 import { createDeleteEffectController } from "./modules/delete-effect-controller.js";
@@ -42,6 +44,8 @@ import { createMediaLoader } from "./modules/media-loader.js";
 import { createImageCropService } from "./modules/image-crop-service.js";
 import { createKeyboardShortcutHandler } from "./modules/keyboard-shortcuts.js";
 import { createPdfService } from "./modules/pdf-service.js";
+import { createPictureLayout } from "./modules/picture-layout.js";
+import { createRangeSlider } from "./modules/range-slider.js";
 import { createRequestGate } from "./modules/request-gate.js";
 import { createSessionStore } from "./modules/session-store.js";
 import { createSpriteAnimation } from "./modules/sprite-animation.js";
@@ -107,7 +111,6 @@ const {
   colorPickerHue,
   colorPickerPreview,
   colorPickerHex,
-  rangeInputs,
 } = queryAppElements(document);
 const backgroundContext = backgroundCanvas.getContext("2d");
 const context = canvas.getContext("2d");
@@ -151,7 +154,7 @@ const audioEffects = createAudioEffects({ schedulePrepare: scheduleIdleWork });
 const settings = createSettingsStore();
 
 const RANGE_POSITION_MAX = 1000;
-const colorPickerState = { hue: 0, saturation: 0, value: 0, pendingColor: "#1f1d1a", target: "pen", themeKey: null };
+const colorPickerState = { hue: 0, saturation: 0, value: 0, pendingColor: "#1f1d1a", target: { kind: "pen" } };
 const UI_THEME_PALETTES = Object.freeze({
   current: { paper: "#fbfaf7", panel: "#ffffff", ink: "#202124", line: "#d8d2c8", accent: "#237c6b", accentStrong: "#155e50", danger: "#b3342d" },
   dark: { paper: "#070707", panel: "#1a1a1a", ink: "#808080", line: "#4d4d4d", accent: "#4d4d4d", accentStrong: "#808080", danger: "#1a1a1a" },
@@ -173,18 +176,12 @@ const state = {
   // The picture on the pad and the file it came from always change together.
   backgroundImage: null,
   sourceItem: null,
-  backgroundFit: null,
   crop: null,
   pdfDocument: null,
   pdfPage: 1,
   pdfPageCount: 0,
-  backgroundTransparency: Number(backgroundOpacityInput.value),
-  backgroundScale: exponentialRangeValue(backgroundScaleInput.value, 1),
   showGrid: true,
   showBackground: true,
-  penSize: exponentialRangeValue(penSizeInput.value, 10),
-  backgroundOffsetX: 0,
-  backgroundOffsetY: 0,
   toolMode: "pressure",
   libraryItems: [],
   librarySort: "date",
@@ -201,7 +198,31 @@ const state = {
   menusSwapped: settings.readBoolean("symbolPracticeMenusSwapped"),
 };
 
+const penSizeSlider = createRangeSlider({
+  input: penSizeInput,
+  label: penSizeValue,
+  toValue: (position) => exponentialRangeValue(position, 10),
+  format: (size) => `${size.toFixed(1)} px`,
+  onInput: updatePenThumbPreview,
+});
+const backgroundTransparencySlider = createRangeSlider({
+  input: backgroundOpacityInput,
+  label: backgroundOpacityValue,
+  format: (transparency) => `${(transparency * 100).toFixed(1)}%`,
+  onInput: () => scheduleBackgroundDraw(),
+});
+const backgroundScaleSlider = createRangeSlider({
+  input: backgroundScaleInput,
+  label: backgroundScaleValue,
+  toValue: (position) => exponentialRangeValue(position, 1),
+  format: (scale) => `${scale.toFixed(scale < 1 ? 2 : 1)}x`,
+  onInput: () => {
+    if (updatePictureLayout()) scheduleBackgroundDraw();
+  },
+});
+
 const history = createHistory();
+const pictureLayout = createPictureLayout();
 const sessionStore = createSessionStore();
 let sessionRestored = false;
 // The picture of the last session until it is on the pad again or the user has opened another one.
@@ -238,10 +259,10 @@ function saveSession() {
           version: item.version,
           page: state.pdfPage,
           crop: state.crop,
-          fit: state.backgroundFit,
+          fit: pictureLayout.current.fit,
           scale: backgroundScaleInput.value,
-          offsetX: state.backgroundOffsetX,
-          offsetY: state.backgroundOffsetY,
+          offsetX: pictureLayout.current.offsetX,
+          offsetY: pictureLayout.current.offsetY,
         }
       : awaitedPicture,
   });
@@ -252,10 +273,7 @@ function saveSession() {
 
 function recordHistory(kind) {
   const node = history.record(kind, state.strokes);
-  if (kind === "delete") {
-    // How the picture lay under the strokes: on the empty pad it may be fitted anew.
-    node.picture = { item: state.sourceItem, page: state.pdfPage, fit: state.backgroundFit };
-  }
+  refitPicture();
   updateUndoButton();
   saveSession();
   return node;
@@ -265,11 +283,9 @@ const FILE_CROP_PADDING = 40;
 
 const cropState = {
   pointerId: null,
-  selectionBefore: null,
   useFullImage: false,
   previewRect: null,
-  startPoint: null,
-  selection: null,
+  frame: createCropFrame(makeCornerFrame),
 };
 
 const fileCropState = {
@@ -277,10 +293,8 @@ const fileCropState = {
   // these are cut and saved.
   job: null,
   pointerId: null,
-  selectionBefore: null,
   previewRect: null,
-  centerPoint: null,
-  selection: null,
+  frame: createCropFrame(makeSquareFrame),
 };
 
 function getPdfLibrary() {
@@ -334,6 +348,30 @@ function getVisibleArea() {
   };
 }
 
+function getShownPicture() {
+  const { width, height } = state.crop || state.backgroundImage;
+  return { item: state.sourceItem, page: state.pdfPage, width, height };
+}
+
+// `placed` is given with another picture or another area of it. Answers whether the picture lies
+// differently now.
+function updatePictureLayout(placed = null) {
+  if (!state.backgroundImage) return false;
+  return pictureLayout.update({
+    // While a deleted drawing flies back together it is on the pad already.
+    firstStroke: history.current.strokes[0] || state.activeStroke,
+    visibleArea: getVisibleArea(),
+    picture: getShownPicture(),
+    zoom: backgroundScaleSlider.value,
+    placed,
+  });
+}
+
+// For the events that fill or empty the pad or change its window.
+function refitPicture() {
+  if (updatePictureLayout()) drawBackgroundLayer();
+}
+
 function clearStrokeLayer() {
   context.clearRect(0, 0, canvas.width, canvas.height);
 }
@@ -360,7 +398,7 @@ function updatePersonalThemeButtons() {
     button.style.background = palette[key];
     button.classList.toggle(
       "active",
-      !colorPickerPanel.hidden && colorPickerState.target === "theme" && colorPickerState.themeKey === key,
+      !colorPickerPanel.hidden && colorPickerState.target.key === key,
     );
   });
   const storedPersonalTheme = settings.readPersonalTheme();
@@ -442,15 +480,14 @@ function drawBackgroundImage() {
 
   const image = state.backgroundImage;
   const crop = state.crop || { x: 0, y: 0, width: image.width, height: image.height };
-  const fit = state.backgroundFit || getVisibleArea();
-  const scale = Math.min(fit.width / crop.width, fit.height / crop.height) * state.backgroundScale;
+  const { scale, offsetX, offsetY } = pictureLayout.current;
   const width = crop.width * scale;
   const height = crop.height * scale;
-  const x = (canvas.width - width) / 2 + state.backgroundOffsetX;
-  const y = (canvas.height - height) / 2 + state.backgroundOffsetY;
+  const x = (canvas.width - width) / 2 + offsetX;
+  const y = (canvas.height - height) / 2 + offsetY;
 
   backgroundContext.save();
-  backgroundContext.globalAlpha = 1 - state.backgroundTransparency;
+  backgroundContext.globalAlpha = 1 - backgroundTransparencySlider.value;
   backgroundContext.drawImage(image, crop.x, crop.y, crop.width, crop.height, x, y, width, height);
   backgroundContext.restore();
 }
@@ -523,7 +560,13 @@ function drawBackgroundLayer() {
   drawGrid();
 }
 
-const finishedStrokeLayer = createStrokeLayer({ width: canvas.width, height: canvas.height, drawStroke });
+const strokeDrawScheduler = createFrameScheduler(drawStrokeLayer);
+const finishedStrokeLayer = createStrokeLayer({
+  width: canvas.width,
+  height: canvas.height,
+  drawStroke,
+  onRestored: strokeDrawScheduler.schedule,
+});
 
 function drawStrokeLayer() {
   strokeDrawScheduler.cancel();
@@ -535,7 +578,6 @@ function drawStrokeLayer() {
   if (state.activeStroke) drawStroke(state.activeStroke, context);
 }
 
-const strokeDrawScheduler = createFrameScheduler(drawStrokeLayer);
 const backgroundDrawScheduler = createFrameScheduler(drawBackgroundLayer);
 const scheduleBackgroundDraw = backgroundDrawScheduler.schedule;
 
@@ -639,15 +681,9 @@ function updateUndoButton() {
   undoButton.disabled = !history.canUndo;
 }
 
-function updateRangeValues() {
-  penSizeValue.textContent = `${state.penSize.toFixed(1)} px`;
-  backgroundOpacityValue.textContent = `${(state.backgroundTransparency * 100).toFixed(1)}%`;
-  backgroundScaleValue.textContent = `${state.backgroundScale.toFixed(state.backgroundScale < 1 ? 2 : 1)}x`;
-}
-
 function updatePenThumbPreview() {
   penThumbPreview.style.setProperty("--pen-progress", String(calculateRangePercent(penSizeInput) / 100));
-  penThumbPreview.style.setProperty("--pen-preview-size", `${state.penSize}px`);
+  penThumbPreview.style.setProperty("--pen-preview-size", `${penSizeSlider.value}px`);
   penThumbPreview.style.setProperty("--pen-preview-color", state.penColor);
 }
 
@@ -695,34 +731,35 @@ function updateColorPickerVisuals() {
   colorPickerHex.value = color;
 }
 
-function openColorPicker(color = state.penColor, target = "pen", themeKey = null) {
-  Object.assign(colorPickerState, hexToHsv(color), { target, themeKey });
+// The target is fixed here and does not depend on the theme that is on when the choice ends:
+// { kind: "pen" }, or a colour of the personal theme: { kind: "theme", key, baseTheme, palette },
+// where the last two are what that theme begins with if there is none yet.
+function openColorPicker(color, target) {
+  Object.assign(colorPickerState, hexToHsv(color), { target });
   colorPickerPanel.hidden = false;
   colorPickerButton.setAttribute("aria-expanded", "true");
   updateColorPickerVisuals();
   updatePersonalThemeButtons();
 }
 
-function closeColorPicker({ apply = true } = {}) {
-  if (colorPickerPanel.hidden) return;
-  if (apply && colorPickerState.target === "theme" && colorPickerState.themeKey) {
-    // Another tab may have changed the stored theme since this one read it.
-    const stored = state.theme === "personal" ? settings.readPersonalTheme() : null;
-    settings.writePersonalTheme(stored?.baseTheme || state.themeBase, {
-      ...(stored?.palette || getActiveThemePalette()),
-      [colorPickerState.themeKey]: colorPickerState.pendingColor,
-    });
-    setTheme("personal");
-  } else if (apply) {
-    setPenColor(colorPickerState.pendingColor);
+function applyPickedColor({ target, pendingColor }) {
+  if (target.kind === "pen") {
+    setPenColor(pendingColor);
+    return;
   }
-  colorPickerPanel.hidden = true;
-  colorPickerButton.setAttribute("aria-expanded", "false");
-  updatePersonalThemeButtons();
+  // Another tab may have changed the stored theme since this one read it.
+  const { baseTheme, palette } = settings.readPersonalTheme() || target;
+  settings.writePersonalTheme(baseTheme, { ...palette, [target.key]: pendingColor });
+  setTheme("personal");
 }
 
-function updateRangeFill(input) {
-  input.style.setProperty("--range-progress", `${calculateRangePercent(input)}%`);
+function closeColorPicker({ apply = true } = {}) {
+  if (colorPickerPanel.hidden) return;
+  // The choice is over before its colour is applied: that sets the theme, which ends a choice, too.
+  colorPickerPanel.hidden = true;
+  colorPickerButton.setAttribute("aria-expanded", "false");
+  if (apply) applyPickedColor(colorPickerState);
+  updatePersonalThemeButtons();
 }
 
 function updateColorPalette() {
@@ -774,6 +811,7 @@ function updateMenuSwap() {
 }
 
 function setTheme(theme) {
+  closeColorPicker();
   const previousBase = state.themeBase;
   if (theme === "personal") {
     let personalTheme = settings.readPersonalTheme();
@@ -899,7 +937,7 @@ function undoLastStroke() {
   audioEffects.playReverseSound();
   const { undoneNode, targetNode } = history.undo();
   undoneNode.stopSound?.();
-  if (undoneNode.kind === "delete") putPictureBackUnderStrokes(undoneNode.picture);
+  refitPicture();
   const effectHandled = deleteEffects.undo(undoneNode, targetNode);
   if (!effectHandled) {
     state.strokes = [...targetNode.strokes];
@@ -907,12 +945,6 @@ function undoLastStroke() {
   drawStrokeLayer();
   updateUndoButton();
   saveSession();
-}
-
-function putPictureBackUnderStrokes({ item, page, fit }) {
-  if (item !== state.sourceItem || page !== state.pdfPage || fit === state.backgroundFit) return;
-  state.backgroundFit = fit;
-  drawBackgroundLayer();
 }
 
 function finishActiveStroke() {
@@ -929,6 +961,7 @@ function discardActiveStroke() {
   state.strokes = state.strokes.filter((stroke) => stroke !== state.activeStroke);
   state.activeStroke = null;
   state.lastPoint = null;
+  refitPicture();
   drawStrokeLayer();
 }
 
@@ -945,6 +978,11 @@ function releasePointer() {
 }
 
 function startDrawing(event) {
+  // A pointer that is down cannot be pressed again: the end of its former gesture was not reported.
+  if (event.pointerId === state.activePointer?.id) {
+    finishActiveStroke();
+    releasePointer();
+  }
   // Only the pen's tip, a finger and the left button draw.
   if (event.button !== 0) return;
   event.preventDefault();
@@ -974,22 +1012,27 @@ function startDrawing(event) {
   state.activeStroke = {
     type: state.toolMode === "brush" ? "brush" : state.toolMode === "pressure" ? "pressure" : "freehand",
     color: state.penColor,
-    size: state.penSize * scale,
+    size: penSizeSlider.value * scale,
     scale,
     points: [point],
   };
   state.strokes = [...state.strokes, state.activeStroke];
+  refitPicture();
   drawStrokeLayer();
 }
 
 function continueDrawing(event) {
   if (event.pointerId !== state.activePointer?.id) return;
   event.preventDefault();
+  // While another mouse button is held, the release of the left one is reported as a move.
+  if (state.activePointer.type === "mouse" && !(event.buttons & 1)) {
+    stopDrawing(event);
+    return;
+  }
 
   if (state.lastPanPoint) {
     const point = getPoint(event);
-    state.backgroundOffsetX += point.x - state.lastPanPoint.x;
-    state.backgroundOffsetY += point.y - state.lastPanPoint.y;
+    pictureLayout.move(point.x - state.lastPanPoint.x, point.y - state.lastPanPoint.y);
     state.lastPanPoint = point;
     scheduleBackgroundDraw();
     return;
@@ -1094,23 +1137,15 @@ function setFileSource(source) {
   chooseBrowserFilesButton.hidden = !isBrowser;
 }
 
-function setBackgroundScale(sliderValue) {
-  backgroundScaleInput.value = sliderValue;
-  state.backgroundScale = exponentialRangeValue(backgroundScaleInput.value, 1);
-  updateRangeValues();
-}
-
 function applyLoadedBackground(image, item, saved = null) {
   awaitedPicture = null;
   state.backgroundImage = image;
   state.sourceItem = item;
-  // Strokes were drawn over the picture as it lay then; an empty pad takes it as large as it can.
-  state.backgroundFit = (history.current.strokes.length && saved?.fit) || getVisibleArea();
-  if (saved?.scale) setBackgroundScale(saved.scale);
   state.crop = saved?.crop || null;
+  if (saved?.scale) backgroundScaleSlider.set(saved.scale);
+  if (saved?.fit && saved.firstStroke) pictureLayout.rememberFit(saved.firstStroke, getShownPicture(), saved.fit);
+  updatePictureLayout({ fit: saved?.fit, offsetX: saved?.offsetX || 0, offsetY: saved?.offsetY || 0 });
   state.showBackground = true;
-  state.backgroundOffsetX = saved?.offsetX || 0;
-  state.backgroundOffsetY = saved?.offsetY || 0;
   updateToggleButtons();
   updateCropButtons();
   drawBackgroundLayer();
@@ -1209,13 +1244,12 @@ function drawCropPreview() {
   const preview = getPreviewRect();
   cropState.previewRect = preview;
   const currentCrop = cropState.useFullImage ? null : state.crop;
-  const selection = cropState.selection || imageCropToPreviewRect(currentCrop, cropState.previewRect);
   renderAreaCropPreview({
     canvas: cropCanvas,
     context: cropContext,
     image: state.backgroundImage,
     preview,
-    selection,
+    selection: imageCropToPreviewRect(cropState.frame.current || currentCrop, preview),
     pixelRatio: window.devicePixelRatio || 1,
     background: getActiveThemePalette().paper,
   });
@@ -1233,7 +1267,7 @@ function getCropPoint(event) {
 }
 
 function showCropDialogPicture() {
-  cropState.selection = null;
+  cropState.frame.set(null);
   cropState.pointerId = null;
   cropState.useFullImage = false;
   fitCropCanvas();
@@ -1282,7 +1316,7 @@ function drawFileCropPreview() {
     context: fileCropContext,
     image: fileCropState.job.image,
     preview,
-    selection: fileCropState.selection,
+    selection: imageSquareToPreviewRect(fileCropState.frame.current, preview),
     pixelRatio: window.devicePixelRatio || 1,
     background: getActiveThemePalette().paper,
   });
@@ -1291,10 +1325,12 @@ function drawFileCropPreview() {
 function setDefaultFileCropSelection() {
   const { image } = fileCropState.job;
   const side = Math.min(image.width, image.height) * 0.94;
-  fileCropState.selection = imageSquareToPreviewRect(
-    { x: (image.width - side) / 2, y: (image.height - side) / 2, width: side, height: side },
-    fileCropState.previewRect,
-  );
+  fileCropState.frame.set({
+    x: (image.width - side) / 2,
+    y: (image.height - side) / 2,
+    width: side,
+    height: side,
+  });
 }
 
 function openFileCropDialog() {
@@ -1303,13 +1339,11 @@ function openFileCropDialog() {
   }
 
   fileCropState.job = { item: state.sourceItem, image: state.backgroundImage };
-  fileCropState.selection = null;
   fileCropState.pointerId = null;
+  setDefaultFileCropSelection();
   fileCropDialog.showModal();
   applyFileCropButton.focus();
   fitFileCropCanvas();
-  fileCropState.previewRect = getFileCropPreviewRect();
-  setDefaultFileCropSelection();
   drawFileCropPreview();
 }
 
@@ -1318,7 +1352,7 @@ function applyAutoCrop() {
     ...imageCropService.readPixels(fileCropState.job.image),
     padding: FILE_CROP_PADDING,
   });
-  if (crop) fileCropState.selection = imageSquareToPreviewRect(crop, fileCropState.previewRect);
+  if (crop) fileCropState.frame.set(crop);
   else setDefaultFileCropSelection();
   drawFileCropPreview();
 }
@@ -1337,12 +1371,12 @@ async function saveCropOnServer(item, dataUrl) {
 }
 
 async function saveFileCrop() {
-  const { job, selection, previewRect } = fileCropState;
-  if (!job || !selection) {
+  const { job, frame } = fileCropState;
+  if (!job) {
     return;
   }
 
-  const crop = previewSquareToImageCrop(selection, previewRect);
+  const crop = roundSquareFrame(frame.current);
   if (crop.width < 8 || !cropTouchesImage(crop, job.image)) {
     reportError("The frame does not contain any part of the picture. Draw it over the character.");
     return;
@@ -1491,11 +1525,6 @@ swapMenuButton.addEventListener("click", () => {
 [[personalThemeButton, "personal"], [currentThemeButton, "current"], [darkThemeButton, "dark"], [violetThemeButton, "violet"], [sunsetThemeButton, "sunset"]]
   .forEach(([button, theme]) => button.addEventListener("click", () => setTheme(theme)));
 
-rangeInputs.forEach((input) => {
-  input.addEventListener("input", () => updateRangeFill(input));
-  updateRangeFill(input);
-});
-
 function setPenRangeAdjusting(adjusting) {
   penRangeControl.classList.toggle("adjusting", adjusting);
 }
@@ -1509,17 +1538,17 @@ window.addEventListener("pointercancel", () => setPenRangeAdjusting(false));
 
 colorSwatches.forEach((button) => {
   button.addEventListener("click", () => {
-    // This choice replaces the one that was being made in the palette.
-    const color = state.recentColors[Number(button.dataset.colorIndex)];
-    closeColorPicker({ apply: false });
-    setPenColor(color);
+    // This choice replaces a pen colour that was being made in the palette. A colour of the theme
+    // is another matter: for it this is a click outside, which applies it.
+    closeColorPicker({ apply: colorPickerState.target.kind !== "pen" });
+    setPenColor(state.recentColors[Number(button.dataset.colorIndex)]);
   });
 });
 
 colorPickerButton.addEventListener("click", () => {
-  const wasPenPalette = !colorPickerPanel.hidden && colorPickerState.target === "pen";
+  const wasPenPalette = !colorPickerPanel.hidden && colorPickerState.target.kind === "pen";
   closeColorPicker();
-  if (!wasPenPalette) openColorPicker(state.penColor, "pen");
+  if (!wasPenPalette) openColorPicker(state.penColor, { kind: "pen" });
 });
 
 personalThemeButtons.forEach((button) => {
@@ -1529,7 +1558,8 @@ personalThemeButtons.forEach((button) => {
     // These colours belong to the personal theme. An existing one is shown first, so that it is
     // continued and not replaced by a copy of the theme that is on.
     if (state.theme !== "personal" && settings.readPersonalTheme()) setTheme("personal");
-    openColorPicker(getActiveThemePalette()[key], "theme", key);
+    const palette = { ...getActiveThemePalette() };
+    openColorPicker(palette[key], { kind: "theme", key, baseTheme: state.themeBase, palette });
   });
 });
 
@@ -1641,27 +1671,6 @@ folderPathInput.addEventListener("keydown", (event) => {
 sortByDateButton.addEventListener("click", () => setLibrarySort("date"));
 sortByNameButton.addEventListener("click", () => setLibrarySort("name"));
 
-penSizeInput.addEventListener("input", () => {
-  state.penSize = exponentialRangeValue(penSizeInput.value, 10);
-  updateRangeValues();
-  updatePenThumbPreview();
-});
-
-backgroundOpacityInput.addEventListener("input", () => {
-  state.backgroundTransparency = Number(backgroundOpacityInput.value);
-  updateRangeValues();
-  scheduleBackgroundDraw();
-});
-
-backgroundScaleInput.addEventListener("input", () => {
-  const nextScale = exponentialRangeValue(backgroundScaleInput.value, 1);
-  // The point in the middle of the pad stays there, so a moved picture cannot leave the pad.
-  state.backgroundOffsetX *= nextScale / state.backgroundScale;
-  state.backgroundOffsetY *= nextScale / state.backgroundScale;
-  state.backgroundScale = nextScale;
-  updateRangeValues();
-  scheduleBackgroundDraw();
-});
 backgroundScaleInput.addEventListener("change", saveSession);
 
 gridToggle.addEventListener("click", () => {
@@ -1693,23 +1702,22 @@ closeFileCropButton.addEventListener("click", () => {
 });
 
 resetCropButton.addEventListener("click", () => {
-  cropState.selection = null;
+  cropState.frame.set(null);
   cropState.useFullImage = true;
   drawCropPreview();
 });
 
 applyCropButton.addEventListener("click", () => {
   cropDialog.close();
-  if (cropState.selection) {
-    state.crop = previewRectToImageCrop(cropState.selection, cropState.previewRect, state.backgroundImage);
+  if (cropState.frame.current) {
+    state.crop = roundAreaFrame(cropState.frame.current, state.backgroundImage);
   } else if (cropState.useFullImage && state.crop) {
     state.crop = null;
   } else {
     // The area is the same, so the picture stays where the user has put it.
     return;
   }
-  state.backgroundOffsetX = 0;
-  state.backgroundOffsetY = 0;
+  updatePictureLayout({ offsetX: 0, offsetY: 0 });
   drawBackgroundLayer();
   saveSession();
 });
@@ -1722,8 +1730,7 @@ cropCanvas.addEventListener("pointerdown", (event) => {
   event.preventDefault();
   cropCanvas.setPointerCapture(event.pointerId);
   cropState.pointerId = event.pointerId;
-  cropState.selectionBefore = cropState.selection;
-  cropState.startPoint = clampPointToRect(getCropPoint(event), cropState.previewRect);
+  cropState.frame.startDrag(getCropPoint(event), cropState.previewRect);
 });
 
 cropCanvas.addEventListener("pointermove", (event) => {
@@ -1732,11 +1739,7 @@ cropCanvas.addEventListener("pointermove", (event) => {
   }
 
   event.preventDefault();
-  const point = clampPointToRect(getCropPoint(event), cropState.previewRect);
-  const selection = makeRect(cropState.startPoint, point);
-  // A tap is not a selection.
-  const isSelection = Math.min(selection.width, selection.height) > 6;
-  cropState.selection = isSelection ? selection : cropState.selectionBefore;
+  cropState.frame.drag(getCropPoint(event), cropState.previewRect, 6);
   drawCropPreview();
 });
 
@@ -1744,7 +1747,7 @@ function endCropSelection(event) {
   if (event.pointerId !== cropState.pointerId) return;
   cropState.pointerId = null;
   if (event.type === "pointercancel") {
-    cropState.selection = cropState.selectionBefore;
+    cropState.frame.cancelDrag();
     drawCropPreview();
   }
 }
@@ -1767,8 +1770,7 @@ fileCropCanvas.addEventListener("pointerdown", (event) => {
   event.preventDefault();
   fileCropCanvas.setPointerCapture(event.pointerId);
   fileCropState.pointerId = event.pointerId;
-  fileCropState.selectionBefore = fileCropState.selection;
-  fileCropState.centerPoint = clampPointToRect(getFileCropPoint(event), fileCropState.previewRect);
+  fileCropState.frame.startDrag(getFileCropPoint(event), fileCropState.previewRect);
 });
 
 fileCropCanvas.addEventListener("pointermove", (event) => {
@@ -1777,16 +1779,8 @@ fileCropCanvas.addEventListener("pointermove", (event) => {
   }
 
   event.preventDefault();
-  const point = clampPointToRect(getFileCropPoint(event), fileCropState.previewRect);
-  const side = Math.max(
-    Math.abs(point.x - fileCropState.centerPoint.x),
-    Math.abs(point.y - fileCropState.centerPoint.y),
-  ) * 2;
-  const minimumSide = 8 * (window.devicePixelRatio || 1);
-  // A tap is not a selection: the frame that was there stays.
-  fileCropState.selection = side >= minimumSide
-    ? makeCenteredSquare(fileCropState.centerPoint, side, fileCropState.previewRect, minimumSide)
-    : fileCropState.selectionBefore;
+  const smallestSide = 8 * (window.devicePixelRatio || 1);
+  fileCropState.frame.drag(getFileCropPoint(event), fileCropState.previewRect, smallestSide);
   drawFileCropPreview();
 });
 
@@ -1794,7 +1788,7 @@ function endFileCropSelection(event) {
   if (event.pointerId !== fileCropState.pointerId) return;
   fileCropState.pointerId = null;
   if (event.type === "pointercancel") {
-    fileCropState.selection = fileCropState.selectionBefore;
+    fileCropState.frame.cancelDrag();
     drawFileCropPreview();
   }
 }
@@ -1814,7 +1808,6 @@ canvas.addEventListener("contextmenu", (event) => {
 for (const target of [canvas, backgroundCanvas]) {
   // The system took the picture's memory away and gave it back empty.
   target.addEventListener("contextrestored", () => {
-    finishedStrokeLayer.invalidate();
     drawBackgroundLayer();
     drawStrokeLayer();
   });
@@ -1828,23 +1821,13 @@ function updateLayoutAfterResize() {
   layoutUpdatePending = false;
   fitCanvasToContainer();
   updateFolderPathDisplay();
-  if (state.backgroundImage && !state.strokes.length) {
-    // With strokes on the pad the picture keeps its size: they are drawn over it.
-    state.backgroundFit = getVisibleArea();
-    drawBackgroundLayer();
-  }
+  refitPicture();
   if (cropDialog.open) {
-    const crop = cropState.selection
-      && previewRectToImageCrop(cropState.selection, cropState.previewRect, state.backgroundImage);
     fitCropCanvas();
-    cropState.selection = crop && imageCropToPreviewRect(crop, getPreviewRect());
     drawCropPreview();
   }
   if (fileCropDialog.open) {
-    const crop = previewSquareToImageCrop(fileCropState.selection, fileCropState.previewRect);
     fitFileCropCanvas();
-    fileCropState.previewRect = getFileCropPreviewRect();
-    fileCropState.selection = imageSquareToPreviewRect(crop, fileCropState.previewRect);
     drawFileCropPreview();
   }
 }
@@ -1883,7 +1866,7 @@ async function openFirstFolder(session) {
 }
 
 // The picture belongs to the drawing, whichever folder the list shows.
-async function restorePicture(saved) {
+async function restorePicture(saved, firstStroke) {
   if (!saved || state.fileSource !== "local") return;
   const findIn = (items) => items.find((item) => (
     item.name === saved.name && item.folder === saved.folder && item.type === saved.type
@@ -1904,7 +1887,7 @@ async function restorePicture(saved) {
   }
   // The area, the size and the place were chosen on the file as it was then.
   const isChanged = saved.version && saved.version !== item.version;
-  await loadLibraryItem(item, isChanged ? { page: saved.page } : saved);
+  await loadLibraryItem(item, isChanged ? { page: saved.page } : { ...saved, firstStroke });
 }
 
 const session = sessionStore.read();
@@ -1912,7 +1895,6 @@ setFileSource("local");
 setTheme(state.theme);
 updateMenuSwap();
 fitCanvasToContainer();
-updateRangeValues();
 updateColorPalette();
 updateToggleButtons();
 setToolMode("pressure");
@@ -1920,4 +1902,4 @@ updateCropButtons();
 restoreDrawing(session);
 updateUndoButton();
 sessionRestored = true;
-openFirstFolder(session).then(() => restorePicture(session?.picture));
+openFirstFolder(session).then(() => restorePicture(session?.picture, session?.strokes[0]));

@@ -212,6 +212,7 @@ export function createDeleteTrajectoryRenderer({
   let particleDataAttribute;
   let trajectoryTexture;
   let pointSizeRange;
+  let maxTextureSize;
   let asset = null;
   let particleMap = null;
   let loadError = null;
@@ -259,6 +260,8 @@ export function createDeleteTrajectoryRenderer({
       gl.ONE_MINUS_SRC_ALPHA,
     );
     pointSizeRange = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE);
+    // Read here, where the card is known to answer: without its memory it names no size.
+    maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
     updatePointSize();
   }
 
@@ -275,8 +278,10 @@ export function createDeleteTrajectoryRenderer({
     gl.uniform1f(pointSizeUniform, pointSize);
   }
 
+  // While the card's memory is taken away the uploads do nothing; the event that gives it back
+  // repeats them.
   function uploadTrajectories() {
-    const packed = packDeleteTrajectoryTexture(asset, gl.getParameter(gl.MAX_TEXTURE_SIZE));
+    const packed = packDeleteTrajectoryTexture(asset, maxTextureSize);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, trajectoryTexture);
     gl.uniform1f(gl.getUniformLocation(program, "u_texture_width"), packed.width);
@@ -304,12 +309,12 @@ export function createDeleteTrajectoryRenderer({
     // Without this the browser never gives the card's memory back.
     event.preventDefault();
     contextLost = true;
-    gpuEffects.clear();
     previousFrames = [];
   });
   canvas.addEventListener("webglcontextrestored", () => {
     setUpGraphics();
     if (asset) uploadTrajectories();
+    for (const effect of gpuEffects.values()) uploadEffect(effect);
     contextLost = false;
   });
 
@@ -330,7 +335,7 @@ export function createDeleteTrajectoryRenderer({
       asset = loadedAsset;
       particleMap = loadedMap;
       uploadTrajectories();
-      for (const effect of gpuEffects.values()) uploadParticleData(effect);
+      for (const effect of gpuEffects.values()) uploadEffect(effect);
       return loadedAsset;
     })
     .catch((error) => {
@@ -345,32 +350,41 @@ export function createDeleteTrajectoryRenderer({
     gl.deleteBuffer(effect.particleDataBuffer);
   }
 
-  function uploadParticleData(effect) {
-    if (!particleMap) return;
-    const values = new Uint16Array(effect.count);
-    for (let index = 0; index < effect.count; index += 1) {
-      const x = effect.positions[index * 2];
-      const y = effect.positions[index * 2 + 1];
+  function readParticleData({ count, positions }) {
+    const values = new Uint16Array(count);
+    for (let index = 0; index < count; index += 1) {
+      const x = positions[index * 2];
+      const y = positions[index * 2 + 1];
       values[index] = particleMap.particleValues[y * logicalWidth + x];
     }
-    gl.bindBuffer(gl.ARRAY_BUFFER, effect.particleDataBuffer);
+    return values;
+  }
+
+  function createFilledBuffer(values) {
+    const buffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, values, gl.STATIC_DRAW);
+    return buffer;
+  }
+
+  // Before the files have arrived nothing can be drawn, so there is nothing to upload either.
+  function uploadEffect(effect) {
+    if (!particleMap) return;
+    effect.positionBuffer = createFilledBuffer(effect.particles.positions);
+    effect.colorBuffer = createFilledBuffer(effect.particles.colors);
+    effect.particleDataBuffer = createFilledBuffer(readParticleData(effect.particles));
   }
 
   function setEffectParticles(id, particles) {
     deleteBuffers(gpuEffects.get(id));
     const effect = {
       count: particles.count,
-      positions: particles.positions,
-      positionBuffer: gl.createBuffer(),
-      colorBuffer: gl.createBuffer(),
-      particleDataBuffer: gl.createBuffer(),
+      particles,
+      positionBuffer: null,
+      colorBuffer: null,
+      particleDataBuffer: null,
     };
-    gl.bindBuffer(gl.ARRAY_BUFFER, effect.positionBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, particles.positions, gl.STATIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, effect.colorBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, particles.colors, gl.STATIC_DRAW);
-    uploadParticleData(effect);
+    uploadEffect(effect);
     gpuEffects.set(id, effect);
   }
 

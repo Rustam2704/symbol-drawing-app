@@ -5,8 +5,14 @@ import { createStrokeLayer } from "../modules/stroke-layer.js";
 
 function createHarness() {
   let drawn = [];
+  let isLost = false;
+  let restorations = 0;
+  const listeners = {};
   const context = { clearRect() { drawn = []; } };
-  const canvas = { getContext: () => context };
+  const canvas = {
+    getContext: () => context,
+    addEventListener: (type, listener) => { listeners[type] = listener; },
+  };
   const requested = [];
   const layer = createStrokeLayer({
     width: 200,
@@ -14,8 +20,9 @@ function createHarness() {
     drawStroke(stroke, target) {
       assert.equal(target, context);
       requested.push(stroke.id);
-      drawn.push(stroke.id);
+      if (!isLost) drawn.push(stroke.id);
     },
+    onRestored() { restorations += 1; },
     documentRef: { createElement: () => canvas },
   });
   return {
@@ -23,6 +30,16 @@ function createHarness() {
     layer,
     visible: () => drawn,
     takeRequested: () => requested.splice(0),
+    get restorations() { return restorations; },
+    loseMemory() {
+      isLost = true;
+      drawn = [];
+      listeners.contextlost();
+    },
+    giveMemoryBack() {
+      isLost = false;
+      listeners.contextrestored();
+    },
   };
 }
 
@@ -40,7 +57,7 @@ test("finished strokes are drawn once", () => {
   assert.deepEqual(visible(), ["a", "b", "c"]);
 });
 
-test("removed, replaced and invalidated strokes leave nothing behind", () => {
+test("removed and replaced strokes leave nothing behind", () => {
   const { layer, visible } = createHarness();
   const [a, b, c] = ["a", "b", "c"].map((id) => ({ id }));
   layer.show([a, b]);
@@ -50,10 +67,22 @@ test("removed, replaced and invalidated strokes leave nothing behind", () => {
   assert.deepEqual(visible(), ["c", "b"]);
   layer.show([]);
   assert.deepEqual(visible(), []);
+});
 
+test("a layer that lost its picture asks to be shown again and draws every stroke anew", () => {
+  const harness = createHarness();
+  const { layer, visible } = harness;
+  const [a, b, c] = ["a", "b", "c"].map((id) => ({ id }));
   layer.show([a, b]);
-  layer.invalidate();
+
+  harness.loseMemory();
+  // Another canvas of the pad may be given back first, and the pad is then drawn at once.
+  layer.show([a, b]);
   assert.deepEqual(visible(), []);
-  layer.show([a, b]);
-  assert.deepEqual(visible(), ["a", "b"]);
+  assert.equal(harness.restorations, 0);
+
+  harness.giveMemoryBack();
+  assert.equal(harness.restorations, 1);
+  layer.show([a, b, c]);
+  assert.deepEqual(visible(), ["a", "b", "c"]);
 });
