@@ -361,13 +361,18 @@ def _draw_symbol(font_key, font_path, character):
     return image
 
 
+def _is_whole_svg(path):
+    """An empty or cut-off file (a copy that was interrupted) is no picture of the character."""
+    return path.read_bytes().rstrip().endswith(b"</svg>")
+
+
 def _source_for(font_key, character):
     source = FONT_SOURCES[font_key]
     if source["kind"] == "svg":
         if not source["path"].is_dir():
             raise ValueError(f"The pictures of {source['label']} are missing: {source['path']}")
         path = source["path"] / f"{ord(character)}-still.svg"
-        return path if path.is_file() else None
+        return path if path.is_file() and _is_whole_svg(path) else None
     return _render_font_png(font_key, character)
 
 

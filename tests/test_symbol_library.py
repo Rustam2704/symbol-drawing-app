@@ -244,6 +244,22 @@ def png_part(kind, data):
     return len(data).to_bytes(4, "big") + kind + data + zlib.crc32(kind + data).to_bytes(4, "big")
 
 
+class StrokePictureTests(unittest.TestCase):
+    def test_an_empty_or_cut_off_picture_of_strokes_counts_as_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pictures = Path(directory)
+            whole = "<svg><style>\n</style><path/></svg>\n"
+            (pictures / f"{ord('一')}-still.svg").write_text(whole, encoding="utf-8")
+            (pictures / f"{ord('二')}-still.svg").write_bytes(b"")
+            (pictures / f"{ord('三')}-still.svg").write_text(whole[:20], encoding="utf-8")
+            sources = {"makemeahanzi": {"label": "Strokes", "kind": "svg", "path": pictures}}
+
+            with patch.object(symbol_library, "FONT_SOURCES", sources):
+                found = [symbol_library._source_for("makemeahanzi", character) for character in "一二三四"]
+
+            self.assertEqual(found, [pictures / f"{ord('一')}-still.svg", None, None, None])
+
+
 class SymbolCacheTests(unittest.TestCase):
     header = png_part(b"IHDR", bytes((0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0)))
     png = b"\x89PNG\r\n\x1a\n" + header + png_part(b"IDAT", zlib.compress(b"\0\0")) + png_part(b"IEND", b"")
