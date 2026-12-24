@@ -1,4 +1,5 @@
 import errno
+import importlib.util
 import json
 import os
 import re
@@ -361,6 +362,132 @@ def png_part(kind, data):
     return len(data).to_bytes(4, "big") + kind + data + zlib.crc32(kind + data).to_bytes(4, "big")
 
 
+def sfnt(tables=(b"x" * 100, b"y" * 100), start=b"\x00\x01\x00\x00", at=0):
+    """A font file as far as its table of contents goes; at is where it lies in its file."""
+    offset = at + 12 + 16 * len(tables)
+    records = b""
+    for table in tables:
+        records += b"glyf" + bytes(4) + offset.to_bytes(4, "big") + len(table).to_bytes(4, "big")
+        offset += len(table)
+    return start + len(tables).to_bytes(2, "big") + bytes(6) + records + b"".join(tables)
+
+
+def collection(fonts=2):
+    data = b""
+    offsets = []
+    for _ in range(fonts):
+        offsets.append(12 + 4 * fonts + len(data))
+        data += sfnt(at=offsets[-1])
+    header = b"ttcf\x00\x01\x00\x00" + fonts.to_bytes(4, "big")
+    return header + b"".join(offset.to_bytes(4, "big") for offset in offsets) + data
+
+
+class FontSourceTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        folder = Path(directory.name)
+        self.font = folder / "font.ttf"
+        self.good = folder / "good.ttf"
+        self.good.write_bytes(sfnt())
+        self.pictures = folder / "pictures"
+        self.pictures.mkdir()
+        self.sets = folder / "study-sets"
+        picture = folder / "picture.c.png"
+        picture.write_bytes(b"picture")
+        sources = {
+            "font": {"label": "Cut font", "kind": "font", "path": self.font},
+            "good": {"label": "Good font", "kind": "font", "path": self.good},
+            "svg": {"label": "Strokes", "kind": "svg", "path": self.pictures},
+        }
+        for patcher in (
+            patch.object(symbol_library, "STUDY_SETS", self.sets),
+            patch.object(symbol_library, "FONT_SOURCES", sources),
+            patch.object(symbol_library, "_render_font_png", return_value=picture),
+            patch.dict(symbol_library._checked_fonts, clear=True),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def refusal(self, data):
+        self.font.write_bytes(data)
+        symbol_library._checked_fonts.clear()
+        with self.assertRaises(ValueError) as caught:
+            symbol_library._check_source("font")
+        message = str(caught.exception)
+        self.assertIn("Cut font", message)
+        self.assertIn(str(self.font), message)
+        return message
+
+    def test_a_whole_font_and_a_whole_collection_pass(self):
+        for data in (sfnt(), sfnt(start=b"OTTO"), collection()):
+            self.font.write_bytes(data)
+            symbol_library._checked_fonts.clear()
+            symbol_library._check_source("font")
+
+    def test_a_file_cut_short_is_not_whole(self):
+        data = sfnt()
+        for length in (0, 2, 10, 20, len(data) // 2, len(data) * 9 // 10, len(data) - 1):
+            with self.subTest(length=length):
+                self.assertIn("is not whole", self.refusal(data[:length]))
+        data = collection()
+        for length in (6, 14, len(data) // 2, len(data) - 1):
+            with self.subTest(collection=length):
+                self.assertIn("is not whole", self.refusal(data[:length]))
+
+    def test_another_file_is_not_a_font(self):
+        self.assertIn("is not a font", self.refusal(b"version https://git-lfs.github.com/spec/v1\n"))
+
+    def test_an_unchanged_font_is_read_once(self):
+        self.font.write_bytes(sfnt())
+        text = "".join(chr(0x4E00 + offset) for offset in range(20))
+        read = symbol_library._find_font_damage
+        with patch.object(symbol_library, "_find_font_damage", side_effect=read) as reader:
+            for _ in range(2):
+                symbol_library.generate_study_set("Lesson", text, ["font"])
+            self.assertEqual(reader.call_count, 1)
+            self.font.write_bytes(sfnt()[:-1])
+            with self.assertRaisesRegex(ValueError, "is not whole"):
+                symbol_library.generate_study_set("Lesson", text, ["font"])
+            self.assertEqual(reader.call_count, 2)
+
+    def test_a_cut_font_refuses_the_set_before_anything_is_built(self):
+        self.font.write_bytes(sfnt()[:100])
+        with self.assertRaisesRegex(ValueError, "Cut font is not whole"):
+            symbol_library.generate_study_set("Lesson", "一", ["good", "font"])
+        self.assertFalse(self.sets.exists())
+
+    def test_an_empty_folder_of_pictures_is_missing(self):
+        with self.assertRaisesRegex(ValueError, "pictures of Strokes are missing"):
+            symbol_library.generate_study_set("Lesson", "一", ["svg"])
+        self.assertFalse(self.sets.exists())
+
+    @unittest.skipUnless(importlib.util.find_spec("PIL"), "Pillow is not installed")
+    def test_a_font_that_cannot_be_parsed_is_named(self):
+        self.font.write_bytes(b"not a font")
+        with self.assertRaisesRegex(ValueError, "Cut font cannot be read: .*font.ttf .*unknown file format"):
+            symbol_library._draw_symbol(("font", b""), self.font, "一")
+
+
+class SetNameTests(unittest.TestCase):
+    def test_a_name_of_a_windows_device_gets_a_mark(self):
+        devices = ["NUL", "con", "Prn", "AUX", "COM1", "com9", "LPT1", "LPT9", "COM¹", "lpt²", "LPT³",
+                   "CONIN$", "conout$", "NUL.x", "nul .txt", "CON.a.b"]
+        for name in devices:
+            with self.subTest(name=name):
+                self.assertEqual(symbol_library.safe_set_name(name), f"_{name}")
+
+    def test_names_that_only_look_like_devices_stay(self):
+        for name in ("NULL", "COM10", "COM0", "LPT", "console", "x.NUL", "NUL-2", "a CON"):
+            with self.subTest(name=name):
+                self.assertEqual(symbol_library.safe_set_name(name), name)
+
+    def test_the_length_is_that_of_the_final_name(self):
+        self.assertEqual(len(symbol_library.safe_set_name("NUL." + "x" * 75)), 80)
+        with self.assertRaisesRegex(ValueError, "80 characters"):
+            symbol_library.safe_set_name("NUL." + "x" * 76)
+
+
 class StrokePictureTests(unittest.TestCase):
     def test_an_empty_or_cut_off_picture_of_strokes_counts_as_missing(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -385,7 +512,7 @@ class SymbolCacheTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.font = font = Path(directory.name) / "font.ttf"
-        font.write_bytes(b"font")
+        font.write_bytes(sfnt())
         self.folder = Path(directory.name) / "cache" / "font"
         self.folder.mkdir(parents=True)
         self.picture = self.folder / "U+04F60.c.png"

@@ -154,6 +154,24 @@ def open_in_file_manager(folder):
     )
 
 
+def is_hidden(typed_path, real_path, root, real_root):
+    """Whether an address of the program leads to a file or folder whose name begins with a dot.
+
+    The typed names alone do not tell: Windows also calls ".deploy" "DEPLOY~1", and a link may
+    lead into a hidden folder. A real place outside the program is where the user put a folder
+    of theirs, and is not judged by its names.
+    """
+    try:
+        typed = typed_path.relative_to(root).parts
+    except ValueError:
+        return True
+    try:
+        real = real_path.relative_to(real_root).parts
+    except ValueError:
+        real = ()
+    return any(name.startswith(".") for name in (*typed, *real))
+
+
 class DrawingAppHandler(SimpleHTTPRequestHandler):
     # Fixed here because Windows takes these types from its registry, where other programs
     # change them; a module with a wrong type is refused by the browser.
@@ -223,19 +241,16 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
     def send_head(self):
         relative = urlparse(self.path).path
         path = Path(self.translate_path(self.path))
-        try:
-            segments = path.relative_to(ROOT).parts
-        except ValueError:
-            segments = (".",)
-        if any(segment.startswith(".") for segment in segments):
-            # .git, .deploy and the like are not part of the site.
-            self.send_error(404)
-            return None
         if path.is_dir() and relative != "/":
             self.send_error(404)
             return None
         if path.is_dir():
             path = path / "index.html"
+        real_path, real_root = (Path(os.path.realpath(item)) for item in (path, ROOT))
+        if is_hidden(path, real_path, ROOT, real_root):
+            # .git, .deploy and the like are not part of the site.
+            self.send_error(404)
+            return None
         # The pages with an address of their own are no files under that address.
         if self.refuses_page(ROOT / PAGES[relative] if relative in PAGES else path):
             return None

@@ -1224,6 +1224,35 @@ class ServerTests(unittest.TestCase):
                 with self.subTest(path=path):
                     self.assertEqual(self.request(path)[0], 404)
 
+    def test_the_real_name_of_a_place_decides_whether_it_is_hidden(self):
+        root = Path("/pad")
+        for typed, real, hidden in (
+            ("/pad/DEPLOY~1/access", "/pad/.deploy/access", True),
+            ("/pad/.git/config", "/pad/.git/config", True),
+            ("/pad/web/a.js", "/pad/web/a.js", False),
+            ("/pad/images/a.png", "/home/.pictures/a.png", False),
+            ("/pad", "/pad", False),
+            ("/elsewhere/a", "/elsewhere/a", True),
+        ):
+            with self.subTest(typed=typed, real=real):
+                self.assertEqual(server.is_hidden(Path(typed), Path(real), root, root), hidden)
+
+    @unittest.skipIf(os.name == "nt", "links need rights of their own on Windows")
+    def test_a_link_into_a_hidden_folder_is_not_served(self):
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as outside:
+            root = Path(directory)
+            (root / ".hidden").mkdir()
+            (root / ".hidden" / "access").write_bytes(b"secret")
+            (root / "shown").symlink_to(".hidden")
+            (root / "one.js").symlink_to(".hidden/access")
+            (Path(outside) / "a.png").write_bytes(b"png")
+            (root / "images").symlink_to(outside)
+            with patch("server.ROOT", root):
+                for path, expected in (("/shown/access", 404), ("/one.js", 404), ("/images/a.png", 200)):
+                    for method in ("GET", "HEAD"):
+                        with self.subTest(path=path, method=method):
+                            self.assertEqual(self.request(path, method)[0], expected)
+
     def test_folder_list_belongs_to_the_requested_folder(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory).resolve()

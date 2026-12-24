@@ -40,9 +40,19 @@ FONT_SOURCES = {
 }
 
 _indexes = {}
+# The beginnings of a font file of one font (sfnt) and of a collection of them.
+_SFNT_STARTS = (b"\x00\x01\x00\x00", b"OTTO", b"true", b"typ1")
+_COLLECTION_START = b"ttcf"
+# Font file -> (identity it was read in, what is wrong with it or None).
+_checked_fonts = {}
 # (font key, identity of the source) -> what that font draws for a character it lacks.
 _missing_glyphs = {}
 _windows_reserved = re.compile(r"[<>:\"/\\|?*\x00-\x1f]")
+# In Windows these lead to a device, also with an extension: "NUL.x" is no folder.
+_windows_devices = frozenset(
+    ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+    + [port + digit for port in ("COM", "LPT") for digit in "123456789¹²³"]
+)
 # The name of one folder and never a path, on any system: "C:" leads to another drive, and
 # Windows drops dots and spaces at the end of a name.
 _plain_name = re.compile(r"(?![. ]*\Z)[^/\\:\x00]+")
@@ -116,6 +126,9 @@ def safe_set_name(raw_name):
     name = re.sub(r"\s+", " ", name)
     if not name:
         raise ValueError("Enter a name for the text.")
+    # On every system: a set made on one is carried to another.
+    if name.partition(".")[0].rstrip(" ").upper() in _windows_devices:
+        name = f"_{name}"
     if len(name) > 80:
         raise ValueError("The text name must be 80 characters or fewer.")
     return name
@@ -266,6 +279,76 @@ def _copy_picture(source, destination, made_at):
     os.utime(destination, (made_at, made_at))
 
 
+def _missing_source(source):
+    what = "pictures of {} are" if source["kind"] == "svg" else "font file of {} is"
+    return ValueError(f"The {what.format(source['label'])} missing: {source['path']}")
+
+
+def _sfnt_is_whole(file, start, size):
+    """Whether the header at start, its table records and every table lie within the file."""
+    file.seek(start)
+    header = file.read(12)
+    if len(header) < 12 or header[:4] not in _SFNT_STARTS:
+        return False
+    length = 16 * int.from_bytes(header[4:6], "big")
+    records = file.read(length)
+    return len(records) == length and all(
+        int.from_bytes(records[at + 8:at + 12], "big")
+        + int.from_bytes(records[at + 12:at + 16], "big")
+        <= size
+        for at in range(0, length, 16)
+    )
+
+
+def _find_font_damage(font_path):
+    """Say what is wrong with a font file by its own table of contents, or return None.
+
+    Only the headers and the table records are read. The checksums of the tables are not
+    verified, as that takes the whole font: a file cut short is found, a hole in the middle
+    of a file is not.
+    """
+    not_whole = "is not whole \u2014 copy it again"
+    with open(font_path, "rb") as file:
+        size = os.fstat(file.fileno()).st_size
+        start = file.read(4)
+        if start in _SFNT_STARTS:
+            return None if _sfnt_is_whole(file, 0, size) else not_whole
+        if start != _COLLECTION_START:
+            # A file that ends within the first four bytes of a font was cut there.
+            cut = any(known.startswith(start) for known in (*_SFNT_STARTS, _COLLECTION_START))
+            return not_whole if cut else "is not a font"
+        header = file.read(8)
+        count = int.from_bytes(header[4:8], "big")
+        if len(header) < 8 or 12 + 4 * count > size:
+            return not_whole
+        offsets = file.read(4 * count)
+        whole = all(
+            _sfnt_is_whole(file, int.from_bytes(offsets[at:at + 4], "big"), size)
+            for at in range(0, len(offsets), 4)
+        )
+        return None if whole else not_whole
+
+
+def _check_source(font_key):
+    """Refuse a source that cannot serve: what it lacks would pass for characters it lacks."""
+    source = FONT_SOURCES[font_key]
+    path = source["path"]
+    if source["kind"] == "svg":
+        if path.is_dir():
+            with os.scandir(path) as entries:
+                if next(entries, None) is not None:
+                    return
+        raise _missing_source(source)
+    if not path.is_file():
+        raise _missing_source(source)
+    identity = _source_identity(path, _DRAWING)
+    checked = _checked_fonts.get(path)
+    if checked is None or checked[0] != identity:
+        checked = _checked_fonts[path] = (identity, _find_font_damage(path))
+    if checked[1]:
+        raise ValueError(f"The font file of {source['label']} {checked[1]}: {path}")
+
+
 def _glyph_mask(font, character):
     mask = font.getmask(character)
     return mask.size, bytes(mask)
@@ -383,7 +466,7 @@ def _render_font_png(font_key, character):
     source = FONT_SOURCES[font_key]
     font_path = source["path"]
     if not font_path.is_file():
-        raise ValueError(f"The font file of {source['label']} is missing: {font_path}")
+        raise _missing_source(source)
 
     # "c" marks pictures centred by their ink; files without it are of the former layout.
     output = SYMBOL_CACHE / font_key / f"U+{ord(character):05X}.c.png"
@@ -415,7 +498,11 @@ def _render_font_png(font_key, character):
 def _draw_symbol(source_key, font_path, character):
     from PIL import Image, ImageDraw, ImageFont
 
-    font = ImageFont.truetype(str(font_path), 390)
+    try:
+        font = ImageFont.truetype(str(font_path), 390)
+    except OSError as error:
+        label = FONT_SOURCES[source_key[0]]["label"]
+        raise ValueError(f"The font file of {label} cannot be read: {font_path} ({error})") from error
     if not _font_has_glyph(source_key, font, character):
         return None
 
@@ -452,7 +539,7 @@ def _source_for(font_key, character):
     source = FONT_SOURCES[font_key]
     if source["kind"] == "svg":
         if not source["path"].is_dir():
-            raise ValueError(f"The pictures of {source['label']} are missing: {source['path']}")
+            raise _missing_source(source)
         path = source["path"] / f"{ord(character)}-still.svg"
         return path if path.is_file() and _is_whole_svg(path) else None
     return _render_font_png(font_key, character)
@@ -466,6 +553,8 @@ def generate_study_set(name, raw_text, requested_fonts):
     fonts = list(dict.fromkeys(str(item) for item in requested_fonts or []))
     if not fonts or any(font not in FONT_SOURCES for font in fonts):
         raise ValueError("Choose at least one available font.")
+    for font_key in fonts:
+        _check_source(font_key)
 
     base = safe_set_name(name)
     STUDY_SETS.mkdir(parents=True, exist_ok=True)
