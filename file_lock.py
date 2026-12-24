@@ -7,6 +7,7 @@ The holder removes the file when it is done.
 
 import errno
 import os
+import stat
 import threading
 import weakref
 from contextlib import suppress
@@ -168,12 +169,27 @@ def _discard(descriptor, path):
 
 
 def _open(path, access):
-    """Return the descriptor of the lock file and whether this call has made the file."""
-    flags = access | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    """Return the descriptor of the lock file and whether this call has made the file.
+
+    OSError for anything but an ordinary file under its name: this program has made no such
+    thing, and a pipe put there would keep whoever opens it waiting for its other end.
+    """
+    # Neither following a link, nor waiting for a pipe, nor taking a terminal for one's own.
+    careful = (getattr(os, name, 0) for name in ("O_NOFOLLOW", "O_NONBLOCK", "O_NOCTTY"))
+    flags = access | os.O_CREAT | sum(careful)
     try:
         return os.open(path, flags | os.O_EXCL, 0o666), True
     except FileExistsError:
-        return os.open(path, flags, 0o666), False
+        descriptor = os.open(path, flags, 0o666)
+    try:
+        is_ordinary = stat.S_ISREG(os.fstat(descriptor).st_mode)
+    except BaseException:
+        _discard(descriptor, path)
+        raise
+    if not is_ordinary:
+        _discard(descriptor, path)
+        raise OSError(errno.EINVAL, "The lock file is no ordinary file. Remove it", str(path))
+    return descriptor, False
 
 
 def _is_still_named(descriptor, path):

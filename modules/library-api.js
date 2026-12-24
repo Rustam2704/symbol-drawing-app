@@ -40,10 +40,15 @@ export function createLibraryApi({ createUrl, fetchImpl = fetch }) {
   }
 
   return {
-    async selectFile(params) {
+    // The server shows a window for it, and does that for no address a mere link can lead to.
+    async selectFile({ dir, x, y }) {
       return requestJson(
-        createUrl("/api/select-file", params),
-        { cache: "no-store" },
+        "/api/select-file",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ dir, x, y }),
+        },
         "File picker failed",
       );
     },

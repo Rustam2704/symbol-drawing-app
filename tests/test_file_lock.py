@@ -85,6 +85,28 @@ class FileLockTests(unittest.TestCase):
         with try_hold(self.path) as lock:
             self.assertTrue(lock.proves_death)
 
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "the system has no pipes with names")
+    def test_a_pipe_under_the_name_of_the_lock_is_an_error_and_keeps_nobody_waiting(self):
+        os.mkfifo(self.path)
+        answers = []
+
+        def run():
+            for take in (hold, try_hold):
+                try:
+                    with take(self.path):
+                        answers.append("held")
+                except OSError as error:
+                    answers.append((error.errno, error.filename))
+
+        thread = Thread(target=run, daemon=True)
+        thread.start()
+        thread.join(10)
+        self.assertEqual(answers, [(errno.EINVAL, str(self.path))] * 2)
+        # Removed by the user, the name is a lock like any other.
+        self.path.unlink()
+        with hold(self.path):
+            self.assertIsNone(try_hold(self.path))
+
     def test_missing_folder_is_an_error_and_leaves_nothing_locked(self):
         path = self.path.parent / "missing" / ".lock"
         with self.assertRaises(FileNotFoundError):

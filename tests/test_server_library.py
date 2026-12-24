@@ -1212,8 +1212,9 @@ class ServerTests(unittest.TestCase):
                 ("/api/select-file", "select_image_or_pdf", f"{directory}/\udcff/symbol.png"),
                 ("/api/select-file", "select_image_or_pdf", f"{directory}/\udcfe.png"),
             ):
+                asked = {} if path.startswith("/api/select-") else None
                 with self.subTest(path=path), patch(f"server.{dialog}", return_value=selected):
-                    status, _, body = self.request(path)
+                    status, _, body = self.request(path, "POST" if asked is not None else "GET", payload=asked)
                     self.assertEqual(status, 400)
                     self.assertRegex(json.loads(body)["error"], r'"\?(\.png)?" cannot be read as text.*Rename')
 
@@ -1242,7 +1243,7 @@ class ServerTests(unittest.TestCase):
                 return str(picture)
 
             with patch("server.select_image_or_pdf", side_effect=select):
-                _, _, body = self.request("/api/select-file")
+                _, _, body = self.request("/api/select-file", "POST", payload={})
             self.assertEqual(json.loads(body)["item"]["name"], "symbol.png")
             self.assertEqual(ports, [self.server.server_port])
 
@@ -1256,8 +1257,30 @@ class ServerTests(unittest.TestCase):
                 patch("server.DrawingAppHandler.log_message") as log,
                 self.assertRaises(RemoteDisconnected),
             ):
-                self.request(path)
+                self.request(path, "POST", payload={})
             log.assert_called_once()
+
+    def test_a_window_is_shown_only_for_what_no_link_and_no_form_can_send(self):
+        for path, dialog in (
+            ("/api/select-file", "server.select_image_or_pdf"),
+            ("/api/select-folder", "server.select_image_folder"),
+        ):
+            with self.subTest(path=path), patch(dialog, return_value="") as shown:
+                # A link, wherever it is opened from.
+                link = {"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
+                for headers in ({}, link):
+                    self.assertEqual(self.request(f"{path}?dir=/&x=5&y=5", headers=headers)[0], 404)
+                # A form of another page in a browser that does not say where a request comes from.
+                form = {"Content-Type": "application/x-www-form-urlencoded", "Content-Length": "9"}
+                connection = HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
+                self.addCleanup(connection.close)
+                connection.request("POST", path, body=b"dir=%2F&x", headers=form)
+                self.assertEqual(connection.getresponse().status, 400)
+                shown.assert_not_called()
+                # The page itself: where the window opens is in the request.
+                status, _, body = self.request(path, "POST", payload={"dir": "", "x": 31.7, "y": "12"})
+                self.assertEqual((status, json.loads(body)["ok"]), (200, True))
+                self.assertEqual(shown.call_args.args[1:], (31, 12))
 
     def test_folders_of_the_program_are_named_the_same_wherever_it_lies(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1307,9 +1330,10 @@ class ServerTests(unittest.TestCase):
             image.write_bytes(b"original")
             with program_at(root):
                 with patch("server.select_image_folder", return_value=str(image.parent)):
-                    self.assertEqual(json.loads(self.request("/api/select-folder")[2])["folder"], "images")
+                    chosen = json.loads(self.request("/api/select-folder", "POST", payload={})[2])
+                    self.assertEqual(chosen["folder"], "images")
                 with patch("server.select_image_or_pdf", return_value=str(image)):
-                    chosen = json.loads(self.request("/api/select-file")[2])
+                    chosen = json.loads(self.request("/api/select-file", "POST", payload={})[2])
                 self.assertEqual((chosen["folder"], chosen["item"]["folder"]), ("images", "images"))
                 self.assertEqual(chosen["item"]["folderPath"], str(image.parent))
 

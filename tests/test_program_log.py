@@ -27,6 +27,26 @@ class SayTests(unittest.TestCase):
         say("second", stream)
         self.assertEqual(stream.getvalue(), "first\nsecond\n")
 
+    def test_nothing_in_a_message_drives_the_terminal_or_passes_for_another_line(self):
+        stream = io.StringIO()
+        say("The pictures in /sets/a\x1b]0;title\x07\x1b[2Jb\nThe drawing app is fine\r\x9b1m\u202e\u2028 are left out", stream)
+        say("Traceback:\n  File \"x\"\nValueError: é龍 C:\\dir\ttab", stream)
+        say(f"The folder {os.fsdecode(b'/sets/' + bytes((0xff,)))} is no text", stream)
+        self.assertEqual(stream.getvalue().split("\n"), [
+            "The pictures in /sets/a\\x1b]0;title\\x07\\x1b[2Jb",
+            "    The drawing app is fine\\x0d\\x9b1m\\u202e\\u2028 are left out",
+            "Traceback:",
+            "      File \"x\"",
+            "    ValueError: é龍 C:\\dir\\x09tab",
+            "The folder /sets/\\udcff is no text",
+            "",
+        ])
+        # A stream that takes no such name gets the same line.
+        narrow = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", errors="strict")
+        say(f"The folder {os.fsdecode(b'/sets/' + bytes((0xff,)))} is no text", narrow)
+        narrow.seek(0)
+        self.assertEqual(narrow.read(), "The folder /sets/\\udcff is no text\n")
+
     def test_a_log_that_is_missing_closed_or_refuses_is_no_error(self):
         closed = io.StringIO()
         closed.close()

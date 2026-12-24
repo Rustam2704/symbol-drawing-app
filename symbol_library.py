@@ -58,6 +58,9 @@ _windows_devices = frozenset(
 # Windows drops dots and spaces at the end of a name.
 _plain_name = re.compile(r"(?![. ]*\Z)[^/\\:\x00]+")
 _building_prefix = ".building-"
+# The record of a set: the pictures of every character in every font, and the text it was made
+# from. A set of all 9574 characters in three fonts takes 2.3 MB without its text.
+MANIFEST_LIMIT = 16 * 1024 * 1024
 
 # In the folder of a font in the cache: held while a picture is written there.
 _CACHE_LOCK = ".render-lock"
@@ -180,7 +183,7 @@ def publish_set_folder(building, base):
         manifest_path = building / "manifest.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         manifest["name"] = name
-        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        _write_manifest(building, manifest)
         # Before the name: a power cut must not leave a set with a name and empty files.
         _flush_tree(building)
         try:
@@ -619,9 +622,7 @@ def _build_study_set(building, base, manifest):
 
         if not any(manifest["files"].values()):
             raise ValueError("None of the chosen fonts contains these characters.")
-        (building / "manifest.json").write_text(
-            json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        _write_manifest(building, manifest)
         return publish_set_folder(building, base)
     except Exception:
         shutil.rmtree(building, ignore_errors=True)
@@ -638,11 +639,14 @@ def _symbol_picture_exists(folder, name):
 def read_study_set(folder):
     """Return the manifest of a study set made by this program, or None for any other folder.
 
-    The rule: folder/manifest.json is an ordinary file with readable UTF-8 JSON (a byte order
-    mark is allowed), its top value is an object, "characters" is a list, and "files" is an
-    object (font key -> list) whose every value is a list and whose every key is the plain name
-    of one folder: more than dots and spaces, without "/", "\\", ":" and NUL. The mere presence
-    of a manifest.json says nothing. web/browser-files.js follows the same rule.
+    The rule: folder/manifest.json is an ordinary file of at most MANIFEST_LIMIT bytes with
+    readable UTF-8 JSON (a byte order mark is allowed), its top value is an object,
+    "characters" is a list of texts, "fonts" (which may be absent) is a list of texts, and
+    "files" is an object (font key -> list) whose every value is a list of objects with the
+    texts "character" and "name", and whose every key is the plain name of one folder: more
+    than dots and spaces, without "/", "\\", ":" and NUL. The mere presence of a manifest.json
+    says nothing. Nothing else of a manifest is used anywhere. web/browser-files.js follows the
+    same rule.
 
     ValueError for a folder that cannot be entered: whether it is a set cannot be known.
     """
@@ -651,17 +655,45 @@ def read_study_set(folder):
     if examine_entry(path) != FILE:
         return None
     try:
-        manifest = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError, RecursionError):
+        with open(path, "rb") as file:
+            written = file.read(MANIFEST_LIMIT + 1)
+        if len(written) > MANIFEST_LIMIT:
+            return None
+        manifest = json.loads(written.decode("utf-8-sig"))
+    except (OSError, ValueError, RecursionError, MemoryError):
         return None
-    if not isinstance(manifest, dict) or not isinstance(manifest.get("characters"), list):
+    if not isinstance(manifest, dict):
+        return None
+    if not _are_texts(manifest.get("characters")) or not _are_texts(manifest.get("fonts", [])):
         return None
     files = manifest.get("files")
     if not isinstance(files, dict) or not all(
-        _plain_name.fullmatch(font) and isinstance(entries, list) for font, entries in files.items()
+        _plain_name.fullmatch(font) and _are_entries(entries) for font, entries in files.items()
     ):
         return None
     return manifest
+
+
+def _are_texts(value):
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _are_entries(value):
+    return isinstance(value, list) and all(
+        isinstance(entry, dict) and isinstance(entry.get("character"), str) and isinstance(entry.get("name"), str)
+        for entry in value
+    )
+
+
+def _write_manifest(folder, manifest):
+    """Write the manifest of a set that is being built; ValueError when it would be no set."""
+    written = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+    if len(written) > MANIFEST_LIMIT:
+        raise ValueError(
+            f"The text is too long for one study set: its record would take {len(written)} bytes,"
+            f" and {MANIFEST_LIMIT} is the most."
+        )
+    (folder / "manifest.json").write_bytes(written)
 
 
 def set_font_folders(folder, manifest):

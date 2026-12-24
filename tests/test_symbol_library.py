@@ -112,14 +112,43 @@ class StudySetTests(unittest.TestCase):
     def test_only_a_manifest_of_this_program_makes_a_set(self):
         folder, manifest = self.generate("你")
         self.assertEqual(symbol_library.read_study_set(folder), manifest)
+        deep = b"[" * 30000 + b"]" * 30000
         for foreign in (b"{}", b'{"name": "x"}', b"[]", b'{"characters": [], "files": []}',
-                        b'{"characters": [], "files": {"a": 1}}', b"not json", b"\xff", None):
-            with self.subTest(manifest=foreign):
+                        b'{"characters": [], "files": {"a": 1}}', b"not json", b"\xff", None,
+                        b'{"characters": [1], "files": {}}', b'{"characters": [["x"]], "files": {}}',
+                        b'{"characters": [], "fonts": "x", "files": {}}',
+                        b'{"characters": [], "fonts": [1.5], "files": {}}',
+                        b'{"characters": [], "fonts": ' + deep + b', "files": {}}',
+                        b'{"characters": [], "files": {"a": [1]}}',
+                        b'{"characters": [], "files": {"a": [{"character": "x"}]}}',
+                        b'{"characters": [], "files": {"a": [{"character": "x", "name": 1}]}}',
+                        b'{"characters": [], "files": {"a": [{"character": ' + deep + b', "name": "x"}]}}'):
+            with self.subTest(manifest=foreign if foreign is None else foreign[:70]):
                 path = folder / "manifest.json"
                 path.unlink(missing_ok=True)
                 if foreign is not None:
                     path.write_bytes(foreign)
                 self.assertIsNone(symbol_library.read_study_set(folder))
+
+    def test_a_record_of_a_set_has_a_largest_size_for_the_reader_and_the_writer(self):
+        folder, manifest = self.generate("你")
+        path = folder / "manifest.json"
+        size = path.stat().st_size
+        with patch.object(symbol_library, "MANIFEST_LIMIT", size + 5):
+            path.write_bytes(path.read_bytes() + b" " * 5)
+            self.assertEqual(symbol_library.read_study_set(folder), manifest)
+            path.write_bytes(path.read_bytes() + b" ")
+            # Not read at all: the file may be larger than the memory.
+            with patch("json.loads") as loads:
+                self.assertIsNone(symbol_library.read_study_set(folder))
+            loads.assert_not_called()
+            self.assertEqual(symbol_library.list_study_sets(), [])
+        # What the program writes, it can read: a text that would not fit makes no set.
+        before = sorted(path.name for path in self.sets.iterdir())
+        with patch.object(symbol_library, "MANIFEST_LIMIT", size - 1):
+            with self.assertRaisesRegex(ValueError, "The text is too long for one study set"):
+                self.generate("你")
+        self.assertEqual(sorted(path.name for path in self.sets.iterdir()), before)
 
     def test_a_manifest_that_names_paths_makes_no_set(self):
         folder = self.sets / "Lesson"
@@ -155,6 +184,12 @@ class StudySetTests(unittest.TestCase):
             manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
             manifest["fonts"] = [float(number)]
             (self.sets / number / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        # Values inside each other, deeper than can be written again.
+        for depth in (1000, 30000, 200000):
+            shutil.copytree(folder, self.sets / f"deep-{depth}")
+            manifest["fonts"] = "DEEP"
+            written = json.dumps(manifest).replace('"DEEP"', "[" * depth + "]" * depth)
+            (self.sets / f"deep-{depth}" / "manifest.json").write_text(written, encoding="utf-8")
         self.assertEqual(symbol_library.list_study_sets(), [symbol_library.describe_study_set(folder)])
 
     def test_unfinished_sets_are_discarded_and_finished_ones_stay(self):

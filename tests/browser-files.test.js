@@ -291,11 +291,11 @@ function fileInput(picked) {
 }
 
 // A browser without direct access to folders hands over a list of files.
-function selectFiles(paths, manifest = setManifest("yozai")) {
+function selectFiles(paths, manifest = setManifest("yozai"), manifestSize = 3) {
   const selected = paths.map((path) => ({
     name: path.split("/").at(-1),
     webkitRelativePath: path,
-    size: 3,
+    size: path.endsWith("/manifest.json") ? manifestSize : 3,
     text: async () => manifest,
   }));
   return createHarness([], {
@@ -322,7 +322,13 @@ test("a browser that only reads folders lists the top level and refuses a crop",
 
 test("a foreign manifest does not turn a folder into a set", async () => {
   const paths = ["../x", "..", "/abs", "a/b", "a\\b", ".", "", "C:", ".. "];
-  const foreign = ['{"name": "extension"}', '{"characters": [], "files": ["a"]}', "not JSON", "null"];
+  const foreign = [
+    '{"name": "extension"}', '{"characters": [], "files": ["a"]}', "not JSON", "null",
+    '{"characters": [1], "files": {}}', '{"characters": [], "fonts": "x", "files": {}}',
+    '{"characters": [], "fonts": [[]], "files": {}}', '{"characters": [], "files": {"node_modules": [1]}}',
+    '{"characters": [], "files": {"node_modules": [{"character": "人"}]}}',
+    '{"characters": [], "files": {"node_modules": [{"character": "人", "name": 1}]}}',
+  ];
   for (const manifest of [...foreign, ...paths.map((path) => setManifest("node_modules", path))]) {
     const project = memoryDirectory("project", { "manifest.json": manifest, "icon.png": "icon" });
     (await project.getDirectoryHandle("node_modules", { create: true })).put("logo.png", "logo");
@@ -332,6 +338,16 @@ test("a foreign manifest does not turn a folder into a set", async () => {
     const listed = selectFiles(["project/manifest.json", "project/icon.png", "project/node_modules/logo.png"], manifest);
     await listed.chooseFolder();
     assert.deepEqual((await listed.scan()).items.map((item) => item.name), ["icon.png"]);
+  }
+});
+
+test("a manifest larger than a set's can be is not read", async () => {
+  const LIMIT = 16 * 1024 * 1024;
+  const paths = ["project/manifest.json", "project/icon.png", "project/node_modules/logo.png"];
+  for (const [size, expected] of [[LIMIT, ["logo.png"]], [LIMIT + 1, ["icon.png"]]]) {
+    const listed = selectFiles(paths, setManifest("node_modules"), size);
+    await listed.chooseFolder();
+    assert.deepEqual((await listed.scan()).items.map((item) => item.name), expected);
   }
 });
 

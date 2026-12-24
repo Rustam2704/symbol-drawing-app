@@ -2,6 +2,8 @@ const ALLOWED_FILE_PATTERN = /\.(png|jpe?g|webp|ico|avif|gif|svg|pdf)$/i;
 const ARCHIVE_FOLDER = "crop-originals-signs-app";
 // A folder with this file is a generated set: its pictures lie one level deeper, a folder for each font.
 const SET_MANIFEST = "manifest.json";
+// As MANIFEST_LIMIT in symbol_library.py.
+const MANIFEST_LIMIT = 16 * 1024 * 1024;
 // One name for the whole program: two tabs must not choose names or replace files at once.
 const CROP_LOCK = "symbol-practice-pad:crop";
 
@@ -20,16 +22,23 @@ export function isSupportedFile(file) {
 async function setFontFolders(getManifest) {
   const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
   const isPlainName = (name) => /^(?![. ]*$)[^/\\:\0]+$/.test(name);
+  const areTexts = (value) => Array.isArray(value) && value.every((item) => typeof item === "string");
+  const areEntries = (value) => Array.isArray(value) && value.every((entry) => (
+    isObject(entry) && typeof entry.character === "string" && typeof entry.name === "string"
+  ));
   let manifest;
   try {
-    manifest = JSON.parse(await (await getManifest()).text());
+    const file = await getManifest();
+    if (file.size > MANIFEST_LIMIT) return null;
+    manifest = JSON.parse(await file.text());
   } catch {
     return null;
   }
   const isSet = isObject(manifest)
-    && Array.isArray(manifest.characters)
+    && areTexts(manifest.characters)
+    && areTexts(manifest.fonts ?? [])
     && isObject(manifest.files)
-    && Object.entries(manifest.files).every(([name, entries]) => isPlainName(name) && Array.isArray(entries));
+    && Object.entries(manifest.files).every(([name, entries]) => isPlainName(name) && areEntries(entries));
   return isSet ? Object.keys(manifest.files).filter((name) => name !== ARCHIVE_FOLDER) : null;
 }
 

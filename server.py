@@ -14,7 +14,7 @@ from email.utils import formatdate
 from pathlib import Path
 
 from native_file_dialogs import DialogAbandoned, select_image_folder, select_image_or_pdf
-from program_log import say
+from program_log import ESCAPES as LOG_ESCAPES, say
 
 from server_library import (
     IMAGE_EXTENSIONS,
@@ -193,10 +193,8 @@ def is_hidden(typed_path, real_path, root, real_root):
     return any(name.startswith(".") for name in (*typed, *real))
 
 
-# What a request says may hold control characters, which would drive the terminal that shows the log.
-_LOG_ESCAPES = str.maketrans(
-    {code: f"\\x{code:02x}" for code in (*range(0x20), *range(0x7F, 0xA0))} | {ord("\\"): "\\\\"}
-)
+# What a request says is one line, and reads back as what was sent.
+_LOG_ESCAPES = str.maketrans(LOG_ESCAPES | {ord("\n"): "\\x0a", ord("\\"): "\\\\"})
 
 
 class DrawingAppHandler(SimpleHTTPRequestHandler):
@@ -346,6 +344,8 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
             self.send_json(500, {"ok": False, "error": message.decode("utf-8")})
 
     def route_get(self):
+        # A link in a letter or on another site may lead here: nothing that is asked for with
+        # GET changes a file or shows a window.
         parsed = urlparse(self.path)
         if parsed.path in PAGES:
             self.send_page(PAGES[parsed.path])
@@ -370,14 +370,6 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
 
         if parsed.path == "/api/file":
             self.send_file()
-            return
-
-        if parsed.path == "/api/select-folder":
-            self.select_folder()
-            return
-
-        if parsed.path == "/api/select-file":
-            self.select_file()
             return
 
         if parsed.path == "/api/hanzi":
@@ -407,6 +399,14 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
 
         if path == "/api/open-study-folder":
             self.open_study_folder()
+            return
+
+        if path == "/api/select-folder":
+            self.select_folder()
+            return
+
+        if path == "/api/select-file":
+            self.select_file()
             return
 
         self.send_error(404)
@@ -524,13 +524,13 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
                 self.close_connection = True
 
     def dialog_options(self):
-        query = parse_qs(urlparse(self.path).query)
+        payload = self.read_json()
         try:
             # Only where the dialog opens: a folder that is gone must not prevent it.
-            initial_dir = resolve_folder(query.get("dir", [""])[0])
+            initial_dir = resolve_folder(str(payload.get("dir") or ""))
         except (OSError, ValueError):
             initial_dir = IMAGES_DIR.resolve()
-        x, y = (int(float(query.get(name, ["120"])[0])) for name in ("x", "y"))
+        x, y = (int(float(payload.get(name, 120))) for name in ("x", "y"))
         return str(initial_dir), x, y
 
     def select_folder(self):
@@ -742,7 +742,9 @@ def main():
         try:
             server.serve_forever()
         except KeyboardInterrupt:
-            say("\nDrawing app server stopped.", sys.stdout)
+            # After the "^C" that the terminal shows.
+            say("", sys.stdout)
+            say("Drawing app server stopped.", sys.stdout)
 
 
 if __name__ == "__main__":
