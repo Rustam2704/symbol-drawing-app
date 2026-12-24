@@ -9,6 +9,7 @@ import unicodedata
 import zlib
 from pathlib import Path
 from uuid import uuid4
+from xml.etree import ElementTree
 
 from file_lock import hold, try_hold
 
@@ -363,7 +364,11 @@ def _draw_symbol(font_key, font_path, character):
 
 def _is_whole_svg(path):
     """An empty or cut-off file (a copy that was interrupted) is no picture of the character."""
-    return path.read_bytes().rstrip().endswith(b"</svg>")
+    try:
+        root = ElementTree.fromstring(path.read_bytes())
+    except (ElementTree.ParseError, ValueError):
+        return False
+    return root.tag.rpartition("}")[2] == "svg"
 
 
 def _source_for(font_key, character):
