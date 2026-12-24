@@ -95,17 +95,24 @@ def _take(path, wait):
     if not thread_lock.acquire(blocking=wait):
         raise BlockingIOError(errno.EAGAIN, "The lock is taken", str(path))
     try:
+        made = False
+        writable = False
         while True:
-            descriptor, is_new = _open(path)
+            descriptor, is_new = _open(path, writable)
+            made = made or is_new
             try:
                 is_locked = _lock_descriptor(descriptor, wait)
-                if not is_locked or _is_still_named(descriptor, path):
-                    return HeldLock(path, descriptor, thread_lock, is_new, is_locked)
+                refused_read_only = not is_locked and not writable
+                if not refused_read_only and (not is_locked or _is_still_named(descriptor, path)):
+                    return HeldLock(path, descriptor, thread_lock, made, is_locked)
             except BaseException:
                 os.close(descriptor)
                 raise
-            # The former holder removed the file while this one waited for it.
+            # Either the former holder removed the file while this one waited for it, or the
+            # file system is one (NFS) that locks for a single holder only a file opened for
+            # writing.
             os.close(descriptor)
+            writable = writable or refused_read_only
     except BaseException:
         thread_lock.release()
         raise
@@ -121,10 +128,12 @@ def _thread_lock(path):
         return lock
 
 
-def _open(path):
+def _open(path, writable):
     """Return the descriptor of the lock file and whether this call has made the file."""
-    # Nothing is ever written to it, and a disk that cannot rewrite files in place must not mind.
-    flags = os.O_RDONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    # Nothing is ever written to it. Read-only first: a disk that cannot rewrite files in place
+    # complains about a file opened for writing when it is closed.
+    access = os.O_RDWR if writable else os.O_RDONLY
+    flags = access | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
     try:
         return os.open(path, flags | os.O_EXCL, 0o666), True
     except FileExistsError:

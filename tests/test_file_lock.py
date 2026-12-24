@@ -136,6 +136,22 @@ class FileLockTests(unittest.TestCase):
         self.assertEqual(named, [True])
 
     @needs_flock
+    @needs_flock
+    def test_file_system_that_locks_only_files_opened_for_writing_still_proves_death(self):
+        real_flock = file_lock.fcntl.flock
+
+        def flock_of_nfs(descriptor, operation):
+            access = file_lock.fcntl.fcntl(descriptor, file_lock.fcntl.F_GETFL) & os.O_ACCMODE
+            if access == os.O_RDONLY:
+                raise OSError(errno.EBADF, "Bad file descriptor")
+            return real_flock(descriptor, operation)
+
+        with patch.object(file_lock.fcntl, "flock", side_effect=flock_of_nfs):
+            with hold(self.path) as lock:
+                self.assertTrue(lock.proves_death)
+                self.assertIsNone(try_hold(self.path))
+        self.assertFalse(self.path.exists())
+
     def test_file_system_without_locks_keeps_only_threads_out_and_says_so(self):
         refused = OSError(errno.ENOLCK, "No locks available")
         with patch("file_lock.fcntl.flock", side_effect=refused):
@@ -160,7 +176,8 @@ class FileLockTests(unittest.TestCase):
             for answers, call, proves_death, modes in (
                 ([None, None], hold, True, ["try", "unlock"]),
                 ([taken, gave_up, None, None], hold, True, ["try", "wait", "wait", "unlock"]),
-                ([refused], hold, False, ["try"]),
+                # A refusal is believed only for a file opened for writing as well.
+                ([refused, refused], hold, False, ["try", "try"]),
             ):
                 with self.subTest(modes=modes):
                     windows.locking = Mock(side_effect=answers)
