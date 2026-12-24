@@ -194,6 +194,64 @@ class ServerLibraryTests(unittest.TestCase):
                     list_library_items(folder / "locked")
             (folder / "locked").chmod(0o700)
 
+    def test_an_entry_that_is_gone_makes_the_names_be_read_again(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "font").mkdir()
+            manifest = {"characters": [], "files": {"font": []}}
+            for where, pictures in (("plain", folder), ("study set", folder / "font")):
+                with self.subTest(where):
+                    if where == "study set":
+                        (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+                    (pictures / "x.gif").write_bytes(b"content")
+                    make_item = server_library.make_item
+
+                    def cropped(path):
+                        if path.name == "x.gif":
+                            path.rename(path.with_suffix(".png"))
+                        return make_item(path)
+
+                    with patch("server_library.make_item", side_effect=cropped):
+                        self.assertEqual([item["name"] for item in list_library_items(folder)], ["x.png"])
+                    (pictures / "x.png").unlink()
+
+    @unittest.skipIf(os.name == "nt", "links are different on Windows")
+    def test_names_are_read_once_for_a_broken_link_or_an_unreadable_entry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "broken.png").symlink_to(folder / "nowhere")
+            (folder / "locked.png").write_bytes(b"content")
+            with (
+                patch("server_library.make_item", side_effect=PermissionError),
+                patch.object(Path, "iterdir", autospec=True, side_effect=Path.iterdir) as readings,
+            ):
+                self.assertEqual(list_library_items(folder), [])
+            self.assertEqual(readings.call_count, 1)
+
+    def test_an_entry_that_is_gone_at_every_reading_ends_the_list_after_five(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "stays.png").write_bytes(b"content")
+            make_item = server_library.make_item
+            readings = []
+
+            def names(_folder):
+                (folder / "gone.png").write_bytes(b"content")
+                readings.append(None)
+                return iter([folder / "gone.png", folder / "stays.png"])
+
+            def vanishing(path):
+                if path.name == "gone.png":
+                    path.unlink()
+                return make_item(path)
+
+            with (
+                patch.object(Path, "iterdir", autospec=True, side_effect=names),
+                patch("server_library.make_item", side_effect=vanishing),
+            ):
+                self.assertEqual([item["name"] for item in list_library_items(folder)], ["stays.png"])
+            self.assertEqual(len(readings), 5)
+
     def test_archive_folder_opened_itself_lists_its_files(self):
         with tempfile.TemporaryDirectory() as directory:
             archive = Path(directory) / ARCHIVE_FOLDER
@@ -1241,6 +1299,8 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual((saved["name"], saved["leftover"]), ("symbol.png", ""))
             self.assertEqual(saved["version"], file_version(image))
+            # Folder and name apart: on Linux a backslash in the path text may belong to a name.
+            self.assertEqual((saved["archivedFolder"], saved["archivedName"]), (ARCHIVE_FOLDER, "symbol.png"))
 
             # The same request again still speaks of the picture that has been replaced.
             status, _, body = self.request("/api/crop-image", "POST", payload=crop)
@@ -1266,8 +1326,11 @@ class ServerStartTests(unittest.TestCase):
 
             calls.reset_mock()
             create.side_effect = OSError(98, "Address already in use")
-            with self.assertRaisesRegex(SystemExit, "is not free"):
-                server.main()
+            # What holds the port is asked over the network: never the real port from a test.
+            with patch("server.ask_port_holder", return_value=None) as ask:
+                with self.assertRaisesRegex(SystemExit, "is not free"):
+                    server.main()
+            ask.assert_called_once_with(server.PORT)
             self.assertEqual(calls.mock_calls, [])
 
 

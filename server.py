@@ -1,11 +1,15 @@
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlparse
+from urllib.request import ProxyHandler, build_opener
+import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
 from email.utils import formatdate
+from http.client import HTTPException
 from pathlib import Path
 
 from native_file_dialogs import DialogAbandoned, select_image_folder, select_image_or_pdf
@@ -45,7 +49,25 @@ CROP_LIMIT = 256 * 1024 * 1024
 # The program itself: its pages, styles and scripts in the top folder, and these folders.
 PROGRAM_FILE_TYPES = {".html", ".css", ".js"}
 PROGRAM_FOLDERS = {"modules", "web", "vendor", "assets", "references"}
+PAGES = {
+    "/generate": "generate.html",
+    "/generate/": "generate.html",
+    "/learn": "learn.html",
+    "/learn/": "learn.html",
+}
 USER_FILE_POLICY = "sandbox; default-src 'none'; style-src 'unsafe-inline'"
+
+STALE_PAGE = b"""<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Restart the drawing app</title>
+<h1>Restart the drawing app</h1>
+<p>The program's files were changed after this server was started, so the pages on disk and
+the running server no longer fit each other. Stop the server (Ctrl+C in its terminal, or close
+its window) and start the app again. A drawing that was on the pad is kept by this browser tab.</p>
+</html>
+"""
 
 
 def file_policy(path):
@@ -62,6 +84,54 @@ def file_policy(path):
     else:
         is_program = parts[0] in PROGRAM_FOLDERS
     return "" if is_program else USER_FILE_POLICY
+
+
+def program_modules(folder=ROOT):
+    """The files of the loaded modules that lie directly in the folder, the main script included."""
+    folder = Path(folder).resolve()
+    files = set()
+    for module in list(sys.modules.values()):
+        name = getattr(module, "__file__", None)
+        if name:
+            path = Path(name).resolve()
+            if path.parent == folder:
+                files.add(path)
+    return files
+
+
+class CodeIdentity:
+    """Which version of some files was on disk when this object was made."""
+
+    def __init__(self, files):
+        self.files = sorted(files, key=lambda path: path.name)
+        # Before the bytes are read: a change in between shows up as a different stamp.
+        self.stamps = self.read_stamps()
+        self.code = self.read_digest()
+
+    def read_stamps(self):
+        return [(status.st_size, status.st_mtime_ns) for status in (path.stat() for path in self.files)]
+
+    def read_digest(self):
+        digest = hashlib.sha256()
+        for path in self.files:
+            data = path.read_bytes()
+            digest.update(os.fsencode(path.name) + b"\0%d\0" % len(data))
+            digest.update(data)
+        return digest.hexdigest()
+
+    def is_stale(self):
+        try:
+            if self.read_stamps() == self.stamps:
+                return False
+            # A file that was only touched is not a change.
+            return self.read_digest() != self.code
+        except OSError:
+            return True
+
+
+def code_identity():
+    """The code of this process."""
+    return CodeIdentity(program_modules())
 
 
 def open_in_file_manager(folder):
@@ -162,6 +232,9 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
             return None
         if path.is_dir():
             path = path / "index.html"
+        # The pages with an address of their own are no files under that address.
+        if self.refuses_page(ROOT / PAGES[relative] if relative in PAGES else path):
+            return None
         self.content_policy = file_policy(path)
         if "If-Modified-Since" in self.headers and path.is_file():
             # The base class answers "not modified" for every OLDER file as well, so a file
@@ -170,6 +243,28 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
             if self.headers["If-Modified-Since"] != current:
                 del self.headers["If-Modified-Since"]
         return super().send_head()
+
+    def refuses_page(self, path):
+        """Answer in place of a page of the program when the files are no longer the server's.
+
+        New pages and scripts do not fit the old code that serves them. What a page that is
+        already open asks for is served as before.
+        """
+        is_page = (
+            path.is_file()
+            and not file_policy(path)
+            and self.guess_type(str(path)).startswith("text/html")
+        )
+        if not is_page or not self.server.is_stale():
+            return False
+        self.send_response(503)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(STALE_PAGE)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(STALE_PAGE)
+        return True
 
     def do_HEAD(self):
         if not self.is_own_request():
@@ -202,12 +297,20 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
 
     def route_get(self):
         parsed = urlparse(self.path)
-        if parsed.path in {"/generate", "/generate/"}:
-            self.send_page("generate.html")
+        if parsed.path in PAGES:
+            self.send_page(PAGES[parsed.path])
             return
 
-        if parsed.path in {"/learn", "/learn/"}:
-            self.send_page("learn.html")
+        if parsed.path == "/api/server":
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "code": self.server.code,
+                    "stale": self.server.is_stale(),
+                    "pid": os.getpid(),
+                },
+            )
             return
 
         if parsed.path == "/api/images":
@@ -277,6 +380,8 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
         page = (ROOT / name).resolve()
         if not page.is_file():
             self.send_error(404)
+            return
+        if self.refuses_page(page):
             return
         body = page.read_bytes()
         self.content_policy = file_policy(page)
@@ -441,6 +546,10 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
                     "folder": str(folder),
                     "name": output_path.name,
                     "archivedPath": str(archived_path),
+                    # The page must not cut the path text itself: on Linux a backslash is
+                    # part of a name.
+                    "archivedFolder": archived_path.parent.name,
+                    "archivedName": archived_path.name,
                     "leftover": image_path.name
                     if output_path != image_path and image_path.exists()
                     else "",
@@ -459,16 +568,61 @@ class DrawingAppServer(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"
     daemon_threads = True
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.identity = code_identity()
+
+    @property
+    def code(self):
+        return self.identity.code
+
+    def is_stale(self):
+        return self.identity.is_stale()
+
+
+def ask_port_holder(port):
+    """What the server on the port says about its code, or None if it does not say it."""
+    # A proxy of the environment would answer for another machine's port.
+    opener = build_opener(ProxyHandler({}))
+    try:
+        with opener.open(f"http://127.0.0.1:{port}/api/server", timeout=2) as response:
+            answer = json.loads(response.read(4096))
+    except HTTPError as refusal:
+        # It holds the connection of the refused request.
+        refusal.close()
+        return None
+    except (OSError, ValueError, HTTPException):
+        return None
+    if not isinstance(answer, dict) or answer.get("ok") is not True:
+        return None
+    if not {"code", "stale", "pid"} <= answer.keys():
+        return None
+    return answer
+
+
+def leave_taken_port(error):
+    """End a start that did not get the port, saying what holds it."""
+    holder = ask_port_holder(PORT)
+    if holder is None:
+        sys.exit(
+            f"Port {PORT} is not free ({error.strerror}): an older copy of the drawing app "
+            "or another program holds it. Stop it and start the app again."
+        )
+    if holder["stale"] or holder["code"] != code_identity().code:
+        sys.exit(
+            f"An older version of the drawing app (process {holder['pid']}) holds port {PORT}: "
+            "the program's files were changed after it was started. Stop it and start the app again."
+        )
+    print(f"The drawing app is already running: http://127.0.0.1:{PORT}", flush=True)
+    sys.exit(0)
+
 
 def main():
     os.chdir(ROOT)
     try:
         server = DrawingAppServer(("127.0.0.1", PORT), DrawingAppHandler)
     except OSError as error:
-        sys.exit(
-            f"Port {PORT} is not free ({error.strerror}). "
-            f"The drawing app is probably running already: http://127.0.0.1:{PORT}"
-        )
+        leave_taken_port(error)
     with server:
         # Before anything is served. A set that another server is building right now is safe:
         # its builder holds the lock of its folder.

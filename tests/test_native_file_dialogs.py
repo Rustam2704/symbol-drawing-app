@@ -1,7 +1,10 @@
+import ast
 import socket
+import subprocess
 import sys
 import unittest
 from fnmatch import fnmatchcase
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import native_file_dialogs
@@ -12,6 +15,48 @@ try:
     from gi.repository import Gio, GLib
 except ImportError:
     Gio = GLib = None
+
+PROGRAM = Path(__file__).resolve().parents[1]
+
+
+class ProgramImportTests(unittest.TestCase):
+    def test_the_portal_dialog_is_loaded_together_with_the_dialogs(self):
+        # A process of its own: this one has imported both already.
+        script = "import native_file_dialogs, sys; print('portal_file_dialog' in sys.modules)"
+        output = subprocess.run(
+            [sys.executable, "-B", "-c", script],
+            cwd=PROGRAM,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        ).stdout
+        self.assertEqual(output.strip(), "True")
+
+    def test_an_abandoned_dialog_is_one_class_under_both_names(self):
+        self.assertIs(native_file_dialogs.DialogAbandoned, portal_file_dialog.DialogAbandoned)
+
+    def test_no_module_of_the_program_is_imported_inside_a_function(self):
+        sources = sorted(PROGRAM.glob("*.py"))
+        own = {path.stem for path in sources}
+        late = []
+        for path in sources:
+            for function in ast.walk(ast.parse(path.read_bytes())):
+                if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                for node in ast.walk(function):
+                    if isinstance(node, ast.Import):
+                        names = [alias.name for alias in node.names]
+                    elif isinstance(node, ast.ImportFrom):
+                        names = [node.module or "."]
+                    else:
+                        continue
+                    late += [
+                        f"{path.name}:{node.lineno} {name}"
+                        for name in names
+                        if name == "." or name.split(".")[0] in own
+                    ]
+        self.assertEqual(late, [])
 
 
 class NativeFileDialogTests(unittest.TestCase):

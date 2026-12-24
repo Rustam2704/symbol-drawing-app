@@ -1,21 +1,22 @@
 """File and folder dialogs of the operating system, opened for the page.
 
 Linux uses the desktop portal (the same dialog every other program of the desktop shows),
-Windows and macOS use Tk. A backend is imported only when a dialog is really opened, so
-the server itself never depends on either of them.
+Windows and macOS use Tk. The system libraries behind them (gi, tkinter) are imported only
+when a dialog is really opened, so the server itself never depends on either of them. The
+modules of the program are all imported at the start: a running server must not meet a file
+that was changed on disk after it was started.
 """
 
 import sys
 from threading import Lock
 
+import portal_file_dialog
 from server_library import IMAGE_EXTENSIONS, LIBRARY_EXTENSIONS
 
 # One dialog at a time: a second request must not open a second window behind the first.
 _dialog_lock = Lock()
 
-
-class DialogAbandoned(Exception):
-    """The page that opened the dialog has gone; there is nobody to answer."""
+DialogAbandoned = portal_file_dialog.DialogAbandoned
 
 
 def _patterns(extensions):
@@ -66,9 +67,9 @@ def select_image_folder(initial_dir, dialog_x, dialog_y, client=None):
 
     def show():
         if _uses_portal():
-            from portal_file_dialog import choose_path
-
-            return choose_path(title=title, initial_dir=initial_dir, directory=True, client=client)
+            return portal_file_dialog.choose_path(
+                title=title, initial_dir=initial_dir, directory=True, client=client
+            )
         from tkinter import filedialog
 
         return _show_dialog(
@@ -88,9 +89,7 @@ def select_image_or_pdf(initial_dir, dialog_x, dialog_y, client=None):
 
     def show():
         if _uses_portal():
-            from portal_file_dialog import choose_path
-
-            return choose_path(title=title, initial_dir=initial_dir, client=client)
+            return portal_file_dialog.choose_path(title=title, initial_dir=initial_dir, client=client)
         from tkinter import filedialog
 
         return _show_dialog(

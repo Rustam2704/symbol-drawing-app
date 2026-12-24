@@ -1,0 +1,212 @@
+"""The server tells which version of its own code it runs."""
+
+import json
+import os
+import unittest
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
+from unittest.mock import patch
+
+import server
+from server import CodeIdentity, DrawingAppHandler, DrawingAppServer, program_modules
+
+
+def serve(test, http_server):
+    thread = Thread(target=http_server.serve_forever, daemon=True)
+    thread.start()
+    test.addCleanup(thread.join, 2)
+    test.addCleanup(http_server.server_close)
+    test.addCleanup(http_server.shutdown)
+    return http_server
+
+
+def fake_program(test):
+    temporary = TemporaryDirectory()
+    test.addCleanup(temporary.cleanup)
+    folder = Path(temporary.name).resolve()
+    files = [folder / "one.py", folder / "two.py"]
+    for path in files:
+        path.write_bytes(b"value = 1\n")
+    return folder, files
+
+
+def change(path, data=b"value = 2\n"):
+    """Other bytes of the same length, with a time that differs on every file system."""
+    before = path.stat().st_mtime_ns
+    path.write_bytes(data)
+    os.utime(path, ns=(before + 10**10, before + 10**10))
+
+
+class CodeIdentityTests(unittest.TestCase):
+    def setUp(self):
+        self.folder, self.files = fake_program(self)
+        self.identity = CodeIdentity(self.files)
+
+    def test_unchanged_and_touched_files_are_not_a_change(self):
+        self.assertFalse(self.identity.is_stale())
+        os.utime(self.files[0], ns=(0, 0))
+        self.assertFalse(self.identity.is_stale())
+
+    def test_changed_bytes_are_a_change(self):
+        change(self.files[1])
+        self.assertTrue(self.identity.is_stale())
+        self.assertNotEqual(CodeIdentity(self.files).code, self.identity.code)
+
+    def test_a_missing_file_is_a_change(self):
+        self.files[0].unlink()
+        self.assertTrue(self.identity.is_stale())
+
+    def test_the_order_in_which_files_are_given_does_not_matter(self):
+        self.assertEqual(CodeIdentity(reversed(self.files)).code, self.identity.code)
+
+    def test_the_code_is_the_loaded_modules_of_the_top_folder(self):
+        names = {path.name for path in program_modules()}
+        self.assertLessEqual(
+            {"server.py", "server_library.py", "native_file_dialogs.py", "portal_file_dialog.py"}, names
+        )
+        self.assertNotIn("test_server_code.py", names)
+        self.assertEqual(program_modules(self.folder), set())
+
+
+class ServerCodeTests(unittest.TestCase):
+    def setUp(self):
+        _, self.files = fake_program(self)
+        with patch("server.code_identity", lambda: CodeIdentity(self.files)):
+            self.server = serve(self, DrawingAppServer(("127.0.0.1", 0), DrawingAppHandler))
+
+    def request(self, path, method="GET", headers=None):
+        connection = HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
+        try:
+            connection.request(method, path, headers=headers or {})
+            response = connection.getresponse()
+            return response.status, response.headers, response.read()
+        finally:
+            connection.close()
+
+    def about(self):
+        status, _, body = self.request("/api/server")
+        self.assertEqual(status, 200)
+        return json.loads(body)
+
+    def test_the_server_names_its_code_and_process(self):
+        started_with = CodeIdentity(self.files).code
+        self.assertEqual(
+            self.about(), {"ok": True, "code": started_with, "stale": False, "pid": os.getpid()}
+        )
+        change(self.files[0])
+        self.assertEqual(
+            self.about(), {"ok": True, "code": started_with, "stale": True, "pid": os.getpid()}
+        )
+
+    def test_foreign_pages_get_no_answer(self):
+        status, _, _ = self.request("/api/server", headers={"Sec-Fetch-Site": "cross-site"})
+        self.assertEqual(status, 403)
+
+    PAGES = ("/", "/index.html", "/generate", "/generate/", "/generate.html", "/learn", "/learn/", "/learn.html")
+
+    def test_a_fresh_server_serves_the_pages(self):
+        for path in self.PAGES:
+            with self.subTest(path=path):
+                status, _, body = self.request(path)
+                self.assertEqual(status, 200)
+                self.assertNotIn(b"Restart the drawing app", body)
+
+    def test_a_stale_server_hands_out_no_pages(self):
+        change(self.files[0])
+        for path in (*self.PAGES, "/index.html?x=1"):
+            with self.subTest(path=path):
+                status, headers, body = self.request(path)
+                self.assertEqual(status, 503)
+                self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
+                self.assertEqual(headers.get_all("Cache-Control"), ["no-store"])
+                self.assertIn(b"<title>Restart the drawing app</title>", body)
+                self.assertIn(b"kept by this browser tab", body)
+                self.assertNotIn(b"<script", body)
+
+                head_status, head_headers, head_body = self.request(path, method="HEAD")
+                self.assertEqual((head_status, head_body), (503, b""))
+                self.assertEqual(head_headers["Content-Length"], str(len(body)))
+
+    def test_a_stale_server_still_serves_an_open_page(self):
+        change(self.files[0])
+        for path in ("/api/symbol-fonts", "/app.js", "/styles.css"):
+            with self.subTest(path=path):
+                self.assertEqual(self.request(path)[0], 200)
+
+
+class Holder(BaseHTTPRequestHandler):
+    """Whatever holds the port: answers with "answer", or 404 when there is none."""
+
+    answer = None
+
+    def do_GET(self):
+        if self.answer is None:
+            self.send_error(404)
+            return
+        body = json.dumps(self.answer).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args):
+        pass
+
+
+@patch("server.os.chdir")
+class SecondStartTests(unittest.TestCase):
+    def start_against(self, holder):
+        """Run main() on the holder's port; return the exit code or message and what was printed."""
+        with (
+            patch("server.PORT", holder.server_port),
+            patch("server.discard_unfinished_sets") as discard,
+            patch.dict(os.environ, {"http_proxy": "http://127.0.0.1:9", "no_proxy": ""}),
+            patch("builtins.print") as printed,
+            self.assertRaises(SystemExit) as ended,
+        ):
+            server.main()
+        discard.assert_not_called()
+        return ended.exception.code, [call.args[0] for call in printed.call_args_list]
+
+    def holder(self, answer):
+        handler = type("FakeHolder", (Holder,), {"answer": answer})
+        return serve(self, ThreadingHTTPServer(("127.0.0.1", 0), handler))
+
+    def test_the_same_code_is_already_running(self, _chdir):
+        running = serve(self, DrawingAppServer(("127.0.0.1", 0), DrawingAppHandler))
+        code, printed = self.start_against(running)
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            printed, [f"The drawing app is already running: http://127.0.0.1:{running.server_port}"]
+        )
+
+    def test_other_or_stale_code_is_named_as_an_older_version(self, _chdir):
+        this = server.code_identity().code
+        for answer in (
+            {"ok": True, "code": "other", "stale": False, "pid": 4321},
+            {"ok": True, "code": this, "stale": True, "pid": 4321},
+        ):
+            with self.subTest(answer=answer):
+                holder = self.holder(answer)
+                message, printed = self.start_against(holder)
+                self.assertEqual(
+                    message,
+                    f"An older version of the drawing app (process 4321) holds port {holder.server_port}: "
+                    "the program's files were changed after it was started. Stop it and start the app again.",
+                )
+                self.assertEqual(printed, [])
+
+    def test_a_holder_that_does_not_tell_its_code(self, _chdir):
+        for answer in (None, {"ok": False}, ["not", "an", "object"]):
+            with self.subTest(answer=answer):
+                holder = self.holder(answer)
+                message, _ = self.start_against(holder)
+                self.assertRegex(message, rf"^Port {holder.server_port} is not free \(.+\): an older copy")
+                self.assertTrue(message.endswith("Stop it and start the app again."))
+
+
+if __name__ == "__main__":
+    unittest.main()

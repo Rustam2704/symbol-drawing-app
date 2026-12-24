@@ -3,7 +3,6 @@
 import os
 from uuid import uuid4
 
-from native_file_dialogs import DialogAbandoned
 from server_library import IMAGE_EXTENSIONS, LIBRARY_EXTENSIONS
 
 PORTAL_NAME = "org.freedesktop.portal.Desktop"
@@ -12,6 +11,10 @@ RESPONSE_OK = 0
 RESPONSE_CANCELLED = 1
 
 _BY_PATTERN = 0
+
+
+class DialogAbandoned(Exception):
+    """The page that opened the dialog has gone; there is nobody to answer."""
 
 
 def _patterns(extensions):
