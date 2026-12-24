@@ -18,6 +18,7 @@ let handwriting;
 let matcher;
 let animationFrame = 0;
 let routeNumber = 0;
+let openedHash = null;
 let shownRow = null;
 let sets = [];
 
@@ -247,9 +248,9 @@ async function showCharacter(character) {
   }
 }
 
-// The address is the only record of what is open. Every change of it leaves the
-// view before: its animation, its strokes and an answer still on the way.
-function route() {
+// Leaves the view before: its animation, its strokes and an answer still on the way.
+function openCharacter() {
+  openedHash = location.hash;
   routeNumber += 1;
   shownRow = null;
   cancelAnimationFrame(animationFrame);
@@ -271,7 +272,7 @@ function route() {
 // The address stays the same when the open character is chosen again.
 function replayCharacter() {
   if (shownRow) animateCharacter(shownRow);
-  else route();
+  else openCharacter();
 }
 
 document.querySelector(".clear.button").addEventListener("click", clearPad);
@@ -290,7 +291,6 @@ document.addEventListener("click", (event) => {
   const link = event.target.closest(`a[href^="${characterAddress}"]`);
   if (link && link.hash === location.hash) replayCharacter();
 });
-window.addEventListener("hashchange", route);
 window.addEventListener("resize", updateLayout);
 
 async function loadSets() {
@@ -335,10 +335,15 @@ setSelect.addEventListener("change", () => {
   history.replaceState(history.state, "", url);
   renderSet();
 });
-// Back and Forward can bring an address with another set.
-window.addEventListener("popstate", () => {
+// The address is the only record of the chosen set and of the open character.
+// popstate comes for every move through history, a followed link included;
+// hashchange does not come in Firefox when ?set= differs as well. A link to the
+// open character brings popstate too, so only another hash opens a view.
+function route() {
   if ((addressedSet()?.name || "") !== setSelect.value) renderSet();
-});
+  if (location.hash !== openedHash) openCharacter();
+}
+window.addEventListener("popstate", route);
 
 // ?character= only says what to open first. It moves into the address of the
 // character, or a reload would come back to it from any other one.
