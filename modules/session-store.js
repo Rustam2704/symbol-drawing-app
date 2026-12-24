@@ -5,6 +5,7 @@ const KEY = "symbolPracticeSession";
 const FORMAT = 1;
 // The strokes come last in a record, so that what stands before them can be read without them.
 const STROKES_START = ',"strokes":[';
+const ANCESTORS_KEPT = 32;
 
 // Points are kept as whole numbers in one list: a drawing takes a fraction of the space
 // that the same points take as objects.
@@ -45,6 +46,10 @@ function unpackStroke(packed) {
 const isColor = (value) => /^#[0-9a-f]{6}$/.test(value);
 const isName = (value) => typeof value === "string" && value !== "";
 const areNumbers = (...values) => values.every(Number.isFinite);
+// As createRandomName makes them.
+const isRandomName = (value) => typeof value === "string" && /^[0-9a-z]{1,7}(-[0-9a-z]{1,7}){3}$/.test(value);
+const isVersion = (value) => isRandomName(value?.page) && Number.isSafeInteger(value.sequence) && value.sequence > 0;
+const nameVersion = ({ page, sequence }) => ({ page, sequence });
 
 function readPicture(picture) {
   // A file that was dropped on the page has no folder.
@@ -117,6 +122,44 @@ function readHead(text) {
   }
 }
 
+// A version of the content is named by the page that made it and by the number of the change in that
+// page: { page, sequence }. The lineage of a record is its version and `ancestors`: the versions
+// that this one grew from, the last one of each page, the nearest first.
+// Answers null when the record has none that can be used.
+function readLineage(head) {
+  const ancestors = head?.ancestors;
+  const isValid = isVersion(head)
+    && Array.isArray(ancestors) && ancestors.length <= ANCESTORS_KEPT && ancestors.every(isVersion);
+  if (!isValid) return null;
+  return { ...nameVersion(head), ancestors: ancestors.map(nameVersion) };
+}
+
+// Whether the record of this lineage was made from that version and is not the version itself. The
+// changes of one page follow each other, so a higher number of a page contains its lower ones.
+function isLater(lineage, version) {
+  const isSame = lineage.page === version.page && lineage.sequence === version.sequence;
+  return !isSame && [lineage, ...lineage.ancestors]
+    .some(({ page, sequence }) => page === version.page && sequence >= version.sequence);
+}
+
+// The tab that has drawn the strokes of this revision, with their lineage: null when the shared
+// record has other strokes or does not tell.
+function readDrawer(text, revision) {
+  const head = text ? readHead(text) : null;
+  const lineage = readLineage(head);
+  return lineage && head.revision === revision && isRandomName(head.tab) ? { tab: head.tab, ...lineage } : null;
+}
+
+// What a record tells besides its lineage and its rights: the strokes are named by their revision.
+// The order is always the same and a field without a value is left out, so that the same content is
+// the same text, whether a value was null or missing.
+function describe({ penTheme, penColor, recentColors, folder, picture, grounds }, revision) {
+  return JSON.stringify(
+    { format: FORMAT, revision, penTheme, penColor, recentColors, folder, picture, grounds },
+    (key, value) => value ?? undefined,
+  );
+}
+
 // What a stored record is known by: its revision or, when it is damaged or has none, a number made
 // of its whole text.
 function identify(text) {
@@ -136,8 +179,9 @@ function identify(text) {
 // next time the program is opened, in the storage that all tabs share. The shared record is one
 // for all tabs, so each record names its strokes with a revision: a tab that has not changed its
 // strokes replaces only a record of the same strokes, never a drawing made in another tab.
-// `tab` is the identity of the tab, null when it has none. With it each record also tells which tab
-// wrote it and, by a sequence that grows with every write, which of that tab's records is later.
+// `tab` is the identity of the tab, null when it has none. With it each record also has a lineage,
+// and the shared one names the tab whose drawing it holds: so a page finds out what the later pages
+// of its tab have made of the drawing.
 export function createSessionStore({
   getStorages = () => [globalThis.sessionStorage, globalThis.localStorage],
   tab = null,
@@ -150,12 +194,18 @@ export function createSessionStore({
   // The whole record of the tab as this store read or wrote it last, null when there was none.
   // Another text there was written by a later page of the tab.
   let tabRecord = null;
-  // The highest sequence among the records of this tab that this store has read or written.
-  let sequence = 0;
+  // The content that this store read or stored last, null when there was none, and its lineage.
+  let content = null;
+  let lineage = null;
+  // The name of this page in the versions that it makes, and how many it has stored.
+  const page = createRandomName();
+  let changes = 0;
   forget();
 
   function forget() {
     held = { strokes: "", revision: null, replaces: null };
+    content = null;
+    lineage = null;
   }
 
   function storages() {
@@ -177,22 +227,38 @@ export function createSessionStore({
     });
   }
 
-  // Answers 0 for a record that another tab wrote or that does not tell its tab.
-  function sequenceOf(text) {
+  // The lineage of the shared record, null when it holds the drawing of another tab.
+  function readSharedLineage(text) {
     const head = tab !== null && text ? readHead(text) : null;
-    return head?.tab === tab && Number.isSafeInteger(head.sequence) ? head.sequence : 0;
+    return head?.tab === tab ? readLineage(head) : null;
   }
 
-  // The one rule for which record is the newest of this tab: its own one, unless this same tab wrote
-  // the shared one later. That happens where the tab's storage has no room for the drawing, and in
-  // Firefox: a page that Back revives there, and its reload too, sees the tab's storage as it was
-  // when the page was left, while the shared storage is always as it is now. The record of another
-  // tab never takes the place of an own one.
-  // Two limits are accepted. A duplicated tab begins with a copy of the tab's storage and so with
-  // the same identity: when both copies are then drawn on, a reload of one takes the later drawing
-  // of the other. And when the later page could not store its drawing in the shared storage, or
-  // another tab has replaced it there since, a page that is revived in Firefox cannot know of it.
-  const isSharedLater = (shared, ownSequence) => sequenceOf(shared) > ownSequence;
+  // The one rule for which record is the newest of this tab: its own one, unless the shared one is
+  // of this same tab and was made from it. That happens where the tab's storage has no room for the
+  // drawing, and in Firefox: a page that Back revives there, and its reload too, sees the tab's
+  // storage as it was when the page was left, while the shared storage is always as it is now.
+  // So nothing is ever replaced by a drawing that does not contain it. The accepted limits:
+  // - Another tab has drawn meanwhile, and the shared record is its drawing: a page that is revived
+  //   in Firefox cannot know what a later page of its own tab did. The same is true of the place of
+  //   the picture as long as this tab shows the drawing of another one and has no stroke of its own.
+  // - Nor can it know when the later page found no room in the shared storage.
+  // - A duplicated tab has the same identity and cannot be told from a later page of the same tab.
+  //   As long as nothing was changed in the original since, the original takes the later content of
+  //   the copy when Back or Forward brings it back. Once both were changed, none takes the other's.
+  // - More than ANCESTORS_KEPT pages, one after the other, have changed the drawing while an earlier
+  //   page was waiting in the browser's page cache: that page no longer finds itself among them.
+  function isContinued(shared, version) {
+    const later = readSharedLineage(shared);
+    return later !== null && version !== null && isLater(later, version);
+  }
+
+  // The lineage of a change that is made here.
+  function growLineage() {
+    const version = { page, sequence: changes + 1 };
+    if (lineage === null) return { ...version, ancestors: [] };
+    if (lineage.page === page) return { ...version, ancestors: lineage.ancestors };
+    return { ...version, ancestors: [nameVersion(lineage), ...lineage.ancestors].slice(0, ANCESTORS_KEPT) };
+  }
 
   function pack(stroke) {
     if (!packedStrokes.has(stroke)) packedStrokes.set(stroke, packStroke(stroke));
@@ -258,13 +324,15 @@ export function createSessionStore({
       forget();
       const [own, shared] = readTexts();
       tabRecord = own ?? null;
-      sequence = Math.max(sequence, sequenceOf(own), sequenceOf(shared));
-      for (const text of isSharedLater(shared, sequenceOf(own)) ? [shared, own] : [own, shared]) {
+      const isOwnContinued = isContinued(shared, own ? readLineage(readHead(own)) : null);
+      for (const text of isOwnContinued ? [shared, own] : [own, shared]) {
         try {
           const saved = JSON.parse(text || "null");
           if (saved?.format !== FORMAT) continue;
           const session = readSession(saved);
           remember(saved, session.strokes);
+          content = describe(saved, held.revision);
+          lineage = tab === null ? null : readLineage(saved);
           return session;
         } catch {
           // Damaged or written by another version: the other record may be a usable one.
@@ -278,7 +346,9 @@ export function createSessionStore({
     isBehind() {
       const [own, shared] = readTexts();
       // Where nothing can be read, there is nothing newer to begin from.
-      return (own !== undefined && own !== tabRecord) || isSharedLater(shared, sequence);
+      if (own !== undefined && own !== tabRecord) return true;
+      // A page that found nothing and stored nothing has nothing that could be lost.
+      return content === null ? readSharedLineage(shared) !== null : isContinued(shared, lineage);
     },
 
     // Answers separately whether the drawing outlives a reload and whether it is there the next
@@ -294,19 +364,33 @@ export function createSessionStore({
       held.strokes = packed;
       if (isChanged || !held.revision) held.revision = createRandomName();
       const { revision } = held;
-      const next = sequence + 1;
-      const writer = tab === null ? {} : { tab, sequence: next };
-      const rest = { ...others, grounds: packGrounds(grounds, strokes) };
-      const makeRecord = (extra) => (
-        `${JSON.stringify({ format: FORMAT, revision, ...writer, ...extra, ...rest }).slice(0, -1)}${STROKES_START}${packed}]}`
-      );
+      const nextContent = describe({ ...others, grounds: packGrounds(grounds, strokes) }, revision);
+      // Whoever shows the strokes of another tab leaves the shared record to that tab, whose pages
+      // still have to find it. What is changed here besides the strokes is then no version of its
+      // own: the earlier pages of this tab could not find it and would go on from the version before,
+      // and this page would never learn of their strokes.
+      const drawer = readDrawer(readTexts()[1], revision);
+      const isOfAnotherTab = drawer !== null && drawer.tab !== tab;
+      // The same content keeps its lineage, so that a page which only loads changes no record.
+      const isSameVersion = lineage !== null && (isOfAnotherTab || nextContent === content);
+      let nextLineage = null;
+      if (tab !== null) nextLineage = isSameVersion ? lineage : growLineage();
+      const makeRecord = (more) => {
+        const added = JSON.stringify(more).slice(1, -1);
+        return `${nextContent.slice(0, -1)}${added && `,${added}`}${STROKES_START}${packed}]}`;
+      };
 
-      const nextOpening = writeShared(shared, makeRecord(), isChanged);
+      const sharedLine = isOfAnotherTab ? drawer : nextLineage && { tab, ...nextLineage };
+      const nextOpening = writeShared(shared, makeRecord({ ...sharedLine }), isChanged);
       // The right to replace the shared record outlives a reload, too.
       const replaces = nextOpening === "failed" ? held.replaces : undefined;
-      const reload = writeTab(own, makeRecord({ replaces }), nextOpening === "kept");
-      // A number that no record got stays free: the next page of the tab will use it.
-      if (reload === "kept" || nextOpening === "kept") sequence = next;
+      const reload = writeTab(own, makeRecord({ ...nextLineage, replaces }), nextOpening === "kept");
+      if (reload === "kept" || nextOpening === "kept") {
+        content = nextContent;
+        lineage = nextLineage;
+        // A number that no record got stays free.
+        if (lineage?.page === page) changes = lineage.sequence;
+      }
       return { reload, nextOpening };
     },
   };

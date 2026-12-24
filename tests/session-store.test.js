@@ -447,16 +447,19 @@ test("a page is behind also when the later page found no room in the tab's stora
   assert.equal(first.isBehind(), false);
 });
 
-// A browser as Firefox is. A page gets the tab's storage as it is when the page is loaded; what a
-// later page writes there does not reach it, and a reload of a page that Back has revived reads the
-// same old copy. The storage that all tabs share is always as it is now.
-function firefox() {
+const BROWSERS = ["firefox", "chromium"];
+
+// In Firefox a page gets the tab's storage as it is when the page is loaded; what a later page
+// writes there does not reach it, and a reload of a page that Back has revived reads the same old
+// copy. In Chromium all pages of a tab have one storage. In both, the storage that all tabs share
+// is always as it is now, and a duplicated tab begins with a copy of the tab's storage.
+function browserOf(kind) {
   const shared = memoryStorage();
-  function openTab() {
-    const latest = memoryStorage();
+  function openTab(earlier = []) {
+    const latest = memoryStorage(earlier);
     function openPage() {
       const { values, getItem } = memoryStorage(latest.values);
-      const view = {
+      const view = kind === "chromium" ? latest : {
         getItem,
         setItem(key, value) {
           latest.setItem(key, value);
@@ -476,12 +479,23 @@ function firefox() {
       }
       return load();
     }
-    return { latest, openPage };
+    return { latest, openPage, duplicate: () => openTab(latest.values) };
   }
   return { shared, openTab };
 }
 
+const firefox = () => browserOf("firefox");
 const xOfStrokes = (session) => session.strokes.map((stroke) => stroke.points[0].x);
+const textOf = (storage) => storage.getItem("symbolPracticeSession");
+const versionOf = ({ page, sequence }) => ({ page, sequence });
+// The pad stores what it shows also when it has only been loaded.
+const load = ({ store, session }) => store.write(session ?? { folder: "images", strokes: [] });
+// One more stroke on the pad of a page; `strokes` tells what is there when it is not what was read.
+function drawOn({ store, session }, x, strokes = session?.strokes) {
+  const drawn = addStroke(strokes, x);
+  store.write({ folder: "images", ...session, strokes: drawn });
+  return drawn;
+}
 
 test("a page revived with an old copy of the tab's storage begins anew from the newest drawing", () => {
   const { shared, openTab } = firefox();
@@ -503,14 +517,18 @@ test("a page revived with an old copy of the tab's storage begins anew from the 
   assert.deepEqual(xOfStrokes(revived.session), [100, 200]);
   assert.equal(revived.store.isBehind(), false);
 
-  const { tab, sequence } = recordOf(shared);
+  const { tab, ancestors, ...version } = recordOf(shared);
   const strokes = addStroke(revived.session.strokes, 300);
   assert.deepEqual(revived.store.write({ folder: "images", strokes }), { reload: "kept", nextOpening: "kept" });
   for (const record of [recordOf(shared), recordOf(revived.view)]) {
-    assert.equal(record.tab, tab);
-    assert.equal(record.sequence, sequence + 1);
+    assert.notEqual(record.page, version.page);
+    assert.equal(record.sequence, 1);
+    assert.deepEqual(record.ancestors, [versionOf(version), ...ancestors]);
     assert.equal(record.strokes.length, 3);
   }
+  // Only the shared record can be of another tab.
+  assert.equal(recordOf(shared).tab, tab);
+  assert.equal("tab" in recordOf(revived.view), false);
   assert.equal(revived.store.isBehind(), false);
 
   // Forward: now the second page is the one that was left behind.
@@ -522,6 +540,7 @@ test("a later drawing of another tab never takes the place of the tab's own", ()
   const { shared, openTab } = firefox();
   const own = openTab().openPage();
   own.store.write({ folder: "images", strokes: addStroke([], 100) });
+  const { tab } = recordOf(shared);
 
   const other = openTab().openPage();
   assert.deepEqual(xOfStrokes(other.session), [100]);
@@ -530,7 +549,7 @@ test("a later drawing of another tab never takes the place of the tab's own", ()
     strokes = addStroke(strokes, x);
     other.store.write({ folder: "images", strokes });
   }
-  assert.notEqual(recordOf(shared).tab, recordOf(own.view).tab);
+  assert.notEqual(recordOf(shared).tab, tab);
   assert.ok(recordOf(shared).sequence > recordOf(own.view).sequence);
 
   assert.equal(own.store.isBehind(), false);
@@ -552,8 +571,10 @@ test("an earlier record of the same tab in the shared storage is not preferred t
   assert.deepEqual(xOfStrokes(reload().session), [100, 200]);
 
   shared.setItem = accept;
-  const { sequence, tab } = recordOf(view);
-  shared.setItem("symbolPracticeSession", JSON.stringify({ format: 1, tab, sequence, strokes: [recordOfStroke()] }));
+  const { tab } = recordOf(shared);
+  const { page, sequence, ancestors } = recordOf(view);
+  const sameVersion = { format: 1, tab, page, sequence, ancestors, strokes: [recordOfStroke()] };
+  shared.setItem("symbolPracticeSession", JSON.stringify(sameVersion));
   assert.equal(store.isBehind(), false);
   assert.deepEqual(xOfStrokes(reload().session), [100, 200]);
 });
@@ -566,6 +587,7 @@ test("a page is behind also when the tab's storage never had room for a drawing"
   latest.setItem = refuse;
   first.store.write({ folder: "images", strokes: addStroke([], 100) });
   assert.equal(first.store.isBehind(), false);
+  const version = versionOf(recordOf(shared));
 
   const second = openPage();
   second.store.write({ folder: "images", strokes: addStroke(second.session.strokes, 200) });
@@ -573,7 +595,7 @@ test("a page is behind also when the tab's storage never had room for a drawing"
   assert.equal(second.store.isBehind(), false);
   assert.equal(first.store.isBehind(), true);
   assert.deepEqual(xOfStrokes(first.reload().session), [100, 200]);
-  assert.equal(recordOf(shared).sequence, 2);
+  assert.deepEqual(recordOf(shared).ancestors, [version]);
 });
 
 test("a write that no storage took does not hide what a later page stored", (t) => {
@@ -616,7 +638,427 @@ test("records that do not tell their tab are read as before: the tab's own one f
   store.write({ folder: "images", strokes: addStroke(strokes) });
   assert.equal(recordOf(view).sequence, 1);
   assert.equal(recordOf(shared).sequence, 1);
-  assert.equal(recordOf(shared).tab, recordOf(view).tab);
+  assert.equal(recordOf(shared).page, recordOf(view).page);
+});
+
+test("a page that is only loaded changes no record and puts no other page behind", () => {
+  for (const kind of BROWSERS) {
+    const { shared, openTab } = browserOf(kind);
+    const { latest, openPage } = openTab();
+    const first = openPage();
+    const strokes = addStroke();
+    // A file that was opened through the browser has no version.
+    const picture = pictureRecord("a.png", { source: "browser", version: undefined });
+    first.store.write({ folder: "images", penColor: "#1f1d1a", picture: null, strokes, grounds: [{ picture, strokes }] });
+    const texts = [textOf(latest), textOf(shared)];
+
+    const second = openPage();
+    assert.deepEqual(load(second), { reload: "kept", nextOpening: "kept" });
+    assert.deepEqual([textOf(latest), textOf(shared)], texts, kind);
+    assert.equal(first.store.isBehind(), false, kind);
+    assert.equal(second.store.isBehind(), false, kind);
+
+    // Another place of the picture is a change, though the strokes are the same.
+    const [ground] = second.session.grounds;
+    const moved = { ...ground, picture: { ...ground.picture, offsetX: 70 } };
+    second.store.write({ ...second.session, grounds: [moved] });
+    assert.equal(first.store.isBehind(), true, kind);
+    assert.equal(first.reload().session.grounds[0].picture.offsetX, 70);
+  }
+});
+
+test("a page that was left before it stored anything begins anew from what a later page drew", () => {
+  for (const kind of BROWSERS) {
+    const { openPage } = browserOf(kind).openTab();
+    const first = openPage();
+    assert.equal(first.store.isBehind(), false);
+    drawOn(openPage(), 100);
+    assert.equal(first.store.isBehind(), true, kind);
+    assert.deepEqual(xOfStrokes(first.reload().session), [100], kind);
+  }
+});
+
+test("a record of an earlier time gets a lineage as soon as a page stores it", () => {
+  for (const kind of BROWSERS) {
+    const { shared, openTab } = browserOf(kind);
+    const record = { format: 1, revision: "a", tab: "b", sequence: 7, folder: "images", strokes: [recordOfStroke()] };
+    shared.setItem("symbolPracticeSession", JSON.stringify(record));
+    const { openPage } = openTab();
+    const first = openPage();
+    load(first);
+    const second = openPage();
+    const strokes = drawOn(second, 200);
+    assert.equal(first.store.isBehind(), true, kind);
+    assert.equal(first.reload().session.strokes.length, strokes.length, kind);
+  }
+});
+
+test("open the pad again, Back, a stroke, Forward: the later page shows the stroke", () => {
+  for (const kind of BROWSERS) {
+    const { openPage } = browserOf(kind).openTab();
+    const first = openPage();
+    load(first);
+    const second = openPage();
+    load(second);
+
+    assert.equal(first.store.isBehind(), false, kind);
+    drawOn(first, 100);
+    assert.equal(second.store.isBehind(), true, kind);
+    assert.deepEqual(xOfStrokes(second.reload().session), [100], kind);
+  }
+});
+
+test("a tab that is only opened does not hide the later drawing of the first tab from its pages", () => {
+  for (const kind of BROWSERS) {
+    const { shared, openTab } = browserOf(kind);
+    const { openPage } = openTab();
+    const first = openPage();
+    first.store.write({ folder: "images", strokes: addStroke([], 100) });
+    const second = openPage();
+    second.store.write({ folder: "images", strokes: addStroke(second.session.strokes, 200) });
+    const text = textOf(shared);
+
+    const other = openTab().openPage();
+    assert.equal(load(other).nextOpening, "kept");
+    assert.equal(textOf(shared), text, kind);
+    other.store.write({ ...other.session, folder: "other" });
+    assert.equal(recordOf(shared).folder, "other");
+
+    assert.equal(first.store.isBehind(), true, kind);
+    assert.deepEqual(xOfStrokes(first.reload().session), [100, 200], kind);
+
+    // With a stroke of its own the shared drawing is that of the other tab.
+    other.store.write({ folder: "other", strokes: addStroke(other.session.strokes, 300) });
+    assert.notEqual(recordOf(shared).tab, JSON.parse(text).tab);
+  }
+});
+
+test("moving the picture under another tab's drawing does not hide a stroke of an earlier page", () => {
+  for (const kind of BROWSERS) {
+    const { openTab } = browserOf(kind);
+    openTab().openPage().store.write({ folder: "images", strokes: addStroke([], 100) });
+    const { openPage } = openTab();
+    const first = openPage();
+    load(first);
+    const second = openPage();
+    second.store.write({ ...second.session, picture: pictureRecord("a.png", { offsetX: 70 }) });
+
+    const revived = first.store.isBehind() ? first.reload() : first;
+    revived.store.write({ ...revived.session, strokes: addStroke(revived.session.strokes, 200) });
+    assert.equal(second.store.isBehind(), true, kind);
+    assert.deepEqual(xOfStrokes(second.reload().session), [100, 200], kind);
+  }
+});
+
+test("two pages that could not know of each other keep each its own drawing", (t) => {
+  t.mock.method(console, "warn", () => {});
+  const { shared, openTab } = firefox();
+  const { openPage } = openTab();
+  const first = openPage();
+  const strokes = drawOn(first, 100);
+  const second = openPage();
+  const accept = shared.setItem;
+  shared.setItem = refuse;
+  drawOn(second, 200);
+  shared.setItem = accept;
+
+  // The stroke of the second page is only in a storage that the first one does not see.
+  assert.equal(first.store.isBehind(), false);
+  drawOn(first, 300, strokes);
+  assert.deepEqual(xOfStrokes(first.reload().session), [100, 300]);
+  assert.equal(second.store.isBehind(), false);
+  assert.deepEqual(xOfStrokes(second.reload().session), [100, 200]);
+});
+
+test("a tab that was changed after it was duplicated keeps its own drawing, and so does the copy", () => {
+  for (const kind of BROWSERS) {
+    for (const isReloaded of [false, true]) {
+      const { shared, openTab } = browserOf(kind);
+      const original = openTab();
+      const first = original.openPage();
+      drawOn(first, 100);
+      const shown = isReloaded ? first.reload() : first;
+      const copy = original.duplicate().openPage();
+      load(copy);
+
+      drawOn(shown, 200, addStroke([], 100));
+      drawOn(copy, 400, drawOn(copy, 300));
+      assert.equal(shown.store.isBehind(), false, kind);
+      const next = original.openPage();
+      assert.deepEqual(xOfStrokes(next.session), [100, 200], kind);
+      assert.equal(load(next).nextOpening, "occupied");
+      assert.deepEqual(xOfStrokes(copy.reload().session), [100, 300, 400], kind);
+      assert.equal(recordOf(shared).strokes.length, 3);
+    }
+  }
+});
+
+test("a tab that was not changed since it was duplicated goes on with the drawing of its copy", () => {
+  for (const kind of BROWSERS) {
+    const original = browserOf(kind).openTab();
+    const first = original.openPage();
+    drawOn(first, 100);
+    drawOn(original.duplicate().openPage(), 200);
+
+    assert.equal(first.store.isBehind(), true, kind);
+    assert.deepEqual(xOfStrokes(first.reload().session), [100, 200], kind);
+  }
+});
+
+test("however many pages draw in one of two duplicated tabs, the other keeps its own drawing", () => {
+  for (const kind of BROWSERS) {
+    for (const isCopyWaiting of [false, true]) {
+      const original = browserOf(kind).openTab();
+      const first = original.openPage();
+      const strokes = drawOn(first, 100);
+      const copy = original.duplicate();
+      const inCopy = copy.openPage();
+      load(inCopy);
+
+      const [waiting, busy] = isCopyWaiting ? [inCopy, first] : [first, inCopy];
+      const [waitingTab, busyTab] = isCopyWaiting ? [copy, original] : [original, copy];
+      const drawn = drawOn(busy, 200, strokes);
+      drawOn(waiting, 300, strokes);
+      load(waitingTab.openPage());
+      drawOn(busy, 400, drawn);
+      drawOn(busyTab.openPage(), 500);
+      drawOn(busyTab.openPage(), 600);
+
+      assert.equal(waiting.store.isBehind(), false, kind);
+      assert.deepEqual(xOfStrokes(waiting.reload().session), [100, 300], kind);
+      assert.deepEqual(xOfStrokes(busyTab.openPage().session), [100, 200, 400, 500, 600], kind);
+    }
+  }
+});
+
+test("a page finds itself among the 32 pages that changed the drawing last", () => {
+  const { shared, openTab } = firefox();
+  const { openPage } = openTab();
+  const first = openPage();
+  drawOn(first, 100);
+  for (let count = 1; count <= 32; count += 1) drawOn(openPage(), 100 + count);
+  assert.equal(first.store.isBehind(), true);
+  assert.equal(first.reload().session.strokes.length, 33);
+
+  drawOn(openPage(), 200);
+  assert.equal(recordOf(shared).ancestors.length, 32);
+  assert.equal(first.store.isBehind(), false);
+  assert.deepEqual(xOfStrokes(first.reload().session), [100]);
+});
+
+test("a lineage that no program wrote counts as none", () => {
+  const { shared, openTab } = firefox();
+  const { store, view, reload } = openTab().openPage();
+  store.write({ folder: "images", strokes: addStroke([], 100) });
+  const { tab } = recordOf(shared);
+  const own = recordOf(view);
+  const put = (storage, { strokes, ...head }) => {
+    storage.setItem("symbolPracticeSession", JSON.stringify({ ...head, strokes }));
+  };
+  const strokes = [recordOfStroke(), recordOfStroke()];
+  const later = { ...own, tab, page: "1-2-3-z", sequence: 1, ancestors: [versionOf(own)], strokes };
+  put(shared, later);
+  assert.equal(store.isBehind(), true);
+  assert.equal(reload().session.strokes.length, 2);
+
+  const badNumbers = [-1, 0, 1.5, "1", null, 1e300, undefined];
+  const wrongs = [
+    ...badNumbers.map((sequence) => ({ sequence })),
+    ...badNumbers.map((sequence) => ({ ancestors: [versionOf(own), { page: own.page, sequence }] })),
+    ...["a", "", 7, null, undefined].flatMap((name) => [{ page: name }, { tab: name }]),
+    ...[undefined, null, {}, "x", [null], [versionOf(own), "x"], Array(33).fill(versionOf(own))]
+      .map((ancestors) => ({ ancestors })),
+  ];
+  for (const wrong of wrongs) {
+    put(shared, { ...later, ...wrong });
+    assert.equal(store.isBehind(), false, JSON.stringify(wrong));
+    assert.equal(reload().session.strokes.length, 1, JSON.stringify(wrong));
+  }
+
+  // From an own record without a version nothing can have been made: it is read first, and what is
+  // drawn next has a lineage again.
+  for (const wrong of wrongs.filter((fields) => !("tab" in fields))) {
+    put(shared, later);
+    put(view, { ...own, ...wrong });
+    const page = reload();
+    assert.deepEqual(xOfStrokes(page.session), [100], JSON.stringify(wrong));
+    drawOn(page, 200);
+    assert.equal(recordOf(view).sequence, 1);
+    assert.deepEqual(recordOf(view).ancestors, []);
+  }
+});
+
+// The same seed always gives the same numbers from 0 to 1.
+function seededRandom(seed) {
+  let state = seed;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(state ^ (state >>> 15), state | 1);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32;
+  };
+}
+
+const COMPANIES = ["no other tab", "tabs where nobody draws", "tabs that draw", "duplicated tabs"];
+
+// The user goes through the pages and tabs of a browser. Every change of the content is a node that
+// grows from the node its page held, and the folder of a record tells which node it holds, so what
+// the store does is compared with what really happened. Answers the first fault against each rule.
+function walk({ kind, company, seed, length }) {
+  const random = seededRandom(seed);
+  const pick = (list) => list[Math.floor(random() * list.length)];
+  const { openTab } = browserOf(kind);
+  const nodes = [];
+  const tabs = [];
+  const trace = [];
+  const faults = new Map();
+  // Which tab drew last; a copy of a tab has the same identity.
+  let drawer = null;
+  // The picture that is moved under the strokes of another tab lies elsewhere in the shared record,
+  // too, though its version stays: after that only the strokes can be followed.
+  let isPlaceShared = false;
+  let current;
+
+  function fault(rule, detail) {
+    if (!faults.has(rule)) {
+      faults.set(rule, `${kind}, ${company}, seed ${seed}, step ${trace.length}: ${detail} after ${trace.join(" ")}`);
+    }
+  }
+  function addNode(tab, parent, isStroke) {
+    const id = nodes.length;
+    nodes.push({ parent, strokes: isStroke ? id : nodes[parent].strokes });
+    if (isStroke) drawer = { identity: tab.identity, strokes: id };
+    return id;
+  }
+  function checkTaken(held, taken) {
+    const [from, to] = isPlaceShared ? [nodes[held].strokes, nodes[taken].strokes] : [held, taken];
+    let id = to;
+    while (id !== null && id !== from) id = nodes[id].parent;
+    if (id === null) fault("a page takes only what was made from its own", `${taken} in place of ${held}`);
+  }
+  const shownIn = (tab) => tab.pads[tab.position];
+  function save({ page, node, strokes, picture }) {
+    const grounds = strokes.length ? [{ picture, strokes }] : [];
+    page.store.write({ folder: String(node), strokes, picture, grounds });
+  }
+  // As app.js does when it is loaded.
+  function showPad(tab, page) {
+    const { session } = page;
+    const strokes = session?.strokes ?? [];
+    const text = textOf(page.view);
+    const node = session ? Number(session.folder) : addNode(tab, null, true);
+    if (text !== null) checkTaken(Number(JSON.parse(text).folder), node);
+    const pad = {
+      page, node, strokes,
+      picture: session?.picture ?? pictureRecord("a.png"),
+      steps: strokes.map((stroke, index) => strokes.slice(0, index)),
+    };
+    save(pad);
+    return pad;
+  }
+  function addTab(identity, opened) {
+    const tab = { identity, opened, position: 0, pads: [] };
+    tabs.push(tab);
+    tab.pads.push(showPad(tab, opened.openPage()));
+    return tab;
+  }
+  const addNewTab = () => addTab(tabs.length, openTab());
+  function change(tab, changed, isStroke) {
+    const pad = shownIn(tab);
+    if (!isStroke && drawer.identity !== tab.identity && drawer.strokes === nodes[pad.node].strokes) isPlaceShared = true;
+    Object.assign(pad, changed, { node: addNode(tab, pad.node, isStroke) });
+    save(pad);
+  }
+  function draw(tab, strokes) {
+    const { steps, strokes: former } = shownIn(tab);
+    change(tab, { strokes, steps: [...steps, former] }, true);
+  }
+  function go(tab, by) {
+    if (!tab.pads[tab.position + by]) return;
+    const newest = shownIn(tab).node;
+    tab.position += by;
+    const { page, node } = shownIn(tab);
+    if (!page.store.isBehind()) return;
+    if (node === newest && company !== "duplicated tabs") {
+      fault("a page that holds the newest content of its tab is not behind", `${node}`);
+    }
+    tab.pads[tab.position] = showPad(tab, page.reload());
+    checkTaken(node, shownIn(tab).node);
+  }
+  const actions = {
+    draw: (tab) => draw(tab, addStroke(shownIn(tab).strokes, 10 + trace.length)),
+    undo(tab) {
+      const { steps } = shownIn(tab);
+      if (steps.length) change(tab, { strokes: steps.at(-1), steps: steps.slice(0, -1) }, true);
+    },
+    clear: (tab) => shownIn(tab).strokes.length && draw(tab, []),
+    move: (tab) => change(tab, { picture: pictureRecord("a.png", { offsetX: 1000 + trace.length }) }, false),
+    open(tab) {
+      tab.position += 1;
+      tab.pads.splice(tab.position, Infinity, showPad(tab, tab.opened.openPage()));
+    },
+    back: (tab) => go(tab, -1),
+    forward: (tab) => go(tab, 1),
+    look: () => addNewTab(),
+    moveElsewhere: (tab) => tabs.at(-1) !== tab && actions.move(tabs.at(-1)),
+    // Few tabs, so that they meet again and again.
+    newTab() {
+      current = tabs.length < 4 ? addNewTab() : pick(tabs);
+    },
+    otherTab() {
+      current = pick(tabs.filter((tab) => tab !== current));
+    },
+    duplicate(tab) {
+      if (tabs.length < 4) current = addTab(tab.identity, tab.opened.duplicate());
+      else actions.otherTab();
+    },
+  };
+  const ofOneTab = ["draw", "draw", "draw", "undo", "clear", "move", "open", "open", "back", "back", "back", "forward", "forward"];
+  const choices = {
+    "no other tab": ofOneTab,
+    "tabs where nobody draws": [...ofOneTab, "look", "moveElsewhere"],
+    "tabs that draw": [...ofOneTab, "newTab", "otherTab", "otherTab"],
+    "duplicated tabs": [...ofOneTab, "duplicate", "duplicate", "otherTab"],
+  }[company];
+
+  // The drawing of an earlier visit is what every tab begins with, also one where nobody draws yet.
+  if (company !== "no other tab") actions.draw(addNewTab());
+  current = addNewTab();
+  const isAlone = !choices.includes("otherTab");
+  while (trace.length < length) {
+    const name = pick(choices);
+    const { node, strokes } = shownIn(current);
+    trace.push(name);
+    actions[name](current);
+    const now = shownIn(current);
+    const isWalking = ["open", "back", "forward", "look", "moveElsewhere"].includes(name);
+    if (!isAlone || !isWalking) continue;
+    const isKept = company === "no other tab" ? now.node === node : String(xOfStrokes(now)) === String(xOfStrokes({ strokes }));
+    if (!isKept) {
+      fault("the pad shows what was last seen in the tab", `[${xOfStrokes(now)}] in place of [${xOfStrokes({ strokes })}]`);
+    }
+  }
+  return faults;
+}
+
+test("wherever the user goes, nothing that was drawn is replaced by what does not contain it", () => {
+  const broken = new Map();
+  let count = 0;
+  for (const kind of BROWSERS) {
+    for (const company of COMPANIES) {
+      for (let seed = 1; seed <= 30; seed += 1) {
+        count += 1;
+        for (const [rule, text] of walk({ kind, company, seed, length: 30 + (seed % 11) })) {
+          broken.set(rule, [...(broken.get(rule) ?? []), text]);
+        }
+      }
+    }
+  }
+  const summary = [...broken].map(([rule, texts]) => {
+    const [shortest] = texts.sort((first, second) => first.length - second.length);
+    return `${rule}: broken in ${texts.length} of ${count} walks, the shortest: ${shortest}`;
+  });
+  assert.deepEqual(summary, []);
 });
 
 test("a tab without an identity knows only its own record as its own", () => {
