@@ -2,6 +2,8 @@ const ALLOWED_FILE_PATTERN = /\.(png|jpe?g|webp|ico|avif|gif|svg|pdf)$/i;
 const ARCHIVE_FOLDER = "crop-originals-signs-app";
 // A folder with this file is a generated set: its pictures lie one level deeper, a folder for each font.
 const SET_MANIFEST = "manifest.json";
+// One name for the whole program: two tabs must not choose names or replace files at once.
+const CROP_LOCK = "symbol-practice-pad:crop";
 
 export const READ_ONLY_MESSAGE =
   "This browser opens folders for reading only, so Crop is off. Chrome and Edge can also edit the files.";
@@ -10,11 +12,29 @@ export function isSupportedFile(file) {
   return ALLOWED_FILE_PATTERN.test(file.name);
 }
 
+// The folders of a set, read from its manifest. A manifest.json that this program did not write
+// (other programs use the same name) or that cannot be read names none: the folder is an ordinary one.
+async function setFontFolders(getManifest) {
+  const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+  let manifest;
+  try {
+    manifest = JSON.parse(await (await getManifest()).text());
+  } catch {
+    return [];
+  }
+  const isSet = isObject(manifest)
+    && Array.isArray(manifest.characters)
+    && isObject(manifest.files)
+    && Object.values(manifest.files).every(Array.isArray);
+  return isSet ? Object.keys(manifest.files).filter((name) => name !== ARCHIVE_FOLDER) : [];
+}
+
 export function createBrowserFiles({
   windowRef = globalThis.window,
   documentRef = globalThis.document,
   urlApi = globalThis.URL,
   fetchImpl = globalThis.fetch,
+  lockManager = globalThis.navigator?.locks,
 } = {}) {
   let directoryHandle = null;
   let selectedFiles = [];
@@ -58,33 +78,49 @@ export function createBrowserFiles({
     const items = [];
     async function read(current, folder) {
       const subfolders = [];
-      let isSet = false;
+      let manifest = null;
       for await (const handle of current.values()) {
         if (handle.kind === "directory") {
-          if (handle.name !== ARCHIVE_FOLDER) subfolders.push(handle);
+          subfolders.push(handle);
         } else if (handle.name === SET_MANIFEST) {
-          isSet = true;
+          manifest = handle;
         } else if (isSupportedFile(handle)) {
-          items.push(makeItem(await handle.getFile(), { handle, directory: current, folder, urls }));
+          let file;
+          try {
+            file = await handle.getFile();
+          } catch {
+            // Removed or locked while the folder was being read: the others are still listed.
+            continue;
+          }
+          items.push(makeItem(file, { handle, directory: current, folder, urls }));
         }
       }
-      if (!isSet) return;
-      for (const subfolder of subfolders) await read(subfolder, `${folder}/${subfolder.name}`);
+      return { subfolders, manifest };
     }
-    await read(directory, directory.name);
+
+    const { subfolders, manifest } = await read(directory, directory.name);
+    const fonts = manifest ? await setFontFolders(() => manifest.getFile()) : [];
+    for (const subfolder of subfolders.filter(({ name }) => fonts.includes(name))) {
+      try {
+        await read(subfolder, `${directory.name}/${subfolder.name}`);
+      } catch {
+        // The same for a whole folder of the set.
+      }
+    }
     return { folder: directory.name, items, writable: true };
   }
 
-  function readSelection(urls) {
+  async function readSelection(urls) {
     const located = selectedFiles.map((file) => ({
       file,
       folders: (file.webkitRelativePath || "").split("/").slice(0, -1),
     }));
     const folder = located[0]?.folders[0] || "Selected files";
-    const isSet = located.some(({ file, folders }) => file.name === SET_MANIFEST && folders.length === 1);
+    const manifest = located.find(({ file, folders }) => file.name === SET_MANIFEST && folders.length === 1);
+    const fonts = manifest ? await setFontFolders(() => manifest.file) : [];
     const items = located
       .filter(({ file, folders }) => (
-        isSupportedFile(file) && folders.length <= (isSet ? 2 : 1) && !folders.slice(1).includes(ARCHIVE_FOLDER)
+        isSupportedFile(file) && (folders.length <= 1 || (folders.length === 2 && fonts.includes(folders[1])))
       ))
       .map(({ file, folders }) => makeItem(file, { folder: folders.join("/") || folder, urls }));
     return { folder, items, writable: false };
@@ -92,8 +128,14 @@ export function createBrowserFiles({
 
   async function writeFile(handle, content) {
     const writer = await handle.createWritable();
-    await writer.write(content);
-    await writer.close();
+    try {
+      await writer.write(content);
+      await writer.close();
+    } catch (error) {
+      // The write error is the one to report, also when the stream is already beyond aborting.
+      await writer.abort?.().catch(() => {});
+      throw error;
+    }
     if ((await handle.getFile()).size !== content.size) throw new Error("The file was not written completely.");
   }
 
@@ -123,6 +165,55 @@ export function createBrowserFiles({
       throw error;
     }
     return handle;
+  }
+
+  async function openArchive(directory) {
+    try {
+      return { archive: await directory.getDirectoryHandle(ARCHIVE_FOLDER), isNew: false };
+    } catch (error) {
+      if (error.name !== "NotFoundError") throw error;
+      return { archive: await directory.getDirectoryHandle(ARCHIVE_FOLDER, { create: true }), isNew: true };
+    }
+  }
+
+  async function replaceWithCrop(item, cropped) {
+    const { directory, handle } = item;
+    const original = await handle.getFile();
+    if (original.size !== item.size || (original.lastModified || 0) !== item.mtime) {
+      throw new Error("This file has changed since it was opened. Press Refresh, open it again and repeat the crop.");
+    }
+    const { archive, isNew } = await openArchive(directory);
+    let archived = null;
+    let output = handle;
+    let leftover = "";
+    try {
+      archived = await writeNewFile(archive, item.name, original);
+      const extension = item.name.split(".").pop().toLowerCase();
+      if (cropped.type === "image/png" && extension !== "png") {
+        output = await writeNewFile(directory, item.name.replace(/\.[^.]+$/, ".png"), cropped);
+        try {
+          await directory.removeEntry(item.name);
+        } catch {
+          leftover = item.name;
+        }
+      } else {
+        await writeFile(handle, cropped);
+      }
+    } catch (error) {
+      // The copy is extra only while the file itself is as it was; otherwise it is all that is left of it.
+      const current = await handle.getFile().catch(() => null);
+      if (current?.size === original.size && current.lastModified === original.lastModified) {
+        if (archived) await archive.removeEntry(archived.name).catch(() => {});
+        // Refused by the browser if anything else is in the folder.
+        if (isNew) await directory.removeEntry(ARCHIVE_FOLDER).catch(() => {});
+      }
+      throw error;
+    }
+    return {
+      item: makeItem(await output.getFile(), { handle: output, directory, folder: item.folder }),
+      archivedPath: `${directory.name}/${ARCHIVE_FOLDER}/${archived.name}`,
+      leftover,
+    };
   }
 
   const api = {
@@ -166,7 +257,7 @@ export function createBrowserFiles({
       const urls = [];
       let result = null;
       try {
-        result = directoryHandle ? await readDirectory(directoryHandle, urls) : readSelection(urls);
+        result = await (directoryHandle ? readDirectory(directoryHandle, urls) : readSelection(urls));
       } finally {
         // Only the newest list keeps its addresses.
         const isNewest = result && number === scanNumber;
@@ -192,33 +283,8 @@ export function createBrowserFiles({
         throw new Error("The cropped picture is empty; the file was not changed.");
       }
 
-      const { directory, handle } = item;
-      const original = await handle.getFile();
-      if (original.size !== item.size || (original.lastModified || 0) !== item.mtime) {
-        throw new Error("This file has changed since it was opened. Press Refresh, open it again and repeat the crop.");
-      }
-      const archive = await directory.getDirectoryHandle(ARCHIVE_FOLDER, { create: true });
-      const archived = await writeNewFile(archive, item.name, original);
-
-      const extension = item.name.split(".").pop().toLowerCase();
-      const becomesPng = cropped.type === "image/png" && extension !== "png";
-      let output = handle;
-      let leftover = "";
-      if (becomesPng) {
-        output = await writeNewFile(directory, item.name.replace(/\.[^.]+$/, ".png"), cropped);
-        try {
-          await directory.removeEntry(item.name);
-        } catch {
-          leftover = item.name;
-        }
-      } else {
-        await writeFile(handle, cropped);
-      }
-      return {
-        item: makeItem(await output.getFile(), { handle: output, directory, folder: item.folder }),
-        archivedPath: `${directory.name}/${ARCHIVE_FOLDER}/${archived.name}`,
-        leftover,
-      };
+      const replace = () => replaceWithCrop(item, cropped);
+      return lockManager ? lockManager.request(CROP_LOCK, replace) : replace();
     },
   };
 

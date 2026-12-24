@@ -9,6 +9,10 @@ const ARCHIVE = "crop-originals-signs-app";
 function memoryDirectory(name, contents = {}) {
   const files = new Map();
   const directories = new Map();
+  const unreadable = new Set();
+  // Name -> "write" (the write fails) or "cut" (the file is replaced but comes out short).
+  const failing = new Map();
+  const aborted = [];
   let clock = 1000;
 
   function put(fileName, parts) {
@@ -20,12 +24,19 @@ function memoryDirectory(name, contents = {}) {
     return {
       kind: "file",
       name: fileName,
-      getFile: async () => files.get(fileName),
+      getFile: async () => {
+        if (unreadable.has(fileName) || !files.has(fileName)) throw new DOMException("gone", "NotFoundError");
+        return files.get(fileName);
+      },
       async createWritable() {
         const parts = [];
         return {
-          write: async (content) => { parts.push(content); },
-          close: async () => put(fileName, parts),
+          write: async (content) => {
+            if (failing.get(fileName) === "write") throw new DOMException("disk full", "QuotaExceededError");
+            parts.push(content);
+          },
+          close: async () => put(fileName, failing.get(fileName) === "cut" ? [] : parts),
+          abort: async () => { aborted.push(fileName); },
         };
       },
     };
@@ -36,6 +47,9 @@ function memoryDirectory(name, contents = {}) {
     kind: "directory",
     name,
     directories,
+    unreadable,
+    failing,
+    aborted,
     put: (fileName, text) => put(fileName, [text]),
     async texts() {
       const entries = await Promise.all([...files].map(async ([fileName, file]) => [fileName, await file.text()]));
@@ -61,7 +75,29 @@ function memoryDirectory(name, contents = {}) {
       return directories.get(directoryName);
     },
     async removeEntry(fileName) {
+      const folder = directories.get(fileName);
+      if (folder && !Object.keys(await folder.texts()).length) {
+        directories.delete(fileName);
+        return;
+      }
       if (!files.delete(fileName)) throw new DOMException("missing", "NotFoundError");
+    },
+  };
+}
+
+const setManifest = (...fonts) => JSON.stringify({
+  characters: ["人"],
+  files: Object.fromEntries(fonts.map((font) => [font, []])),
+});
+
+// Web Locks in memory: requests for one name run one after another.
+function memoryLocks() {
+  const queues = new Map();
+  return {
+    request(name, run) {
+      const result = (queues.get(name) ?? Promise.resolve()).then(run);
+      queues.set(name, result.catch(() => {}));
+      return result;
     },
   };
 }
@@ -113,11 +149,12 @@ test("browser file scans filter entries and release object URLs", async () => {
 });
 
 test("a generated set shows the pictures of all its fonts and crops each in its own folder", async () => {
-  const set = memoryDirectory("Lesson", { "manifest.json": "{}" });
+  const set = memoryDirectory("Lesson", { "manifest.json": setManifest("knmaiyuan", "yozai") });
   for (const font of ["knmaiyuan", "yozai"]) {
     (await set.getDirectoryHandle(font, { create: true })).put("001.png", font);
   }
   (await set.getDirectoryHandle(ARCHIVE, { create: true })).put("001.png", "original");
+  (await set.getDirectoryHandle("notes", { create: true })).put("001.png", "not a font");
   const { browserFiles } = createHarness([set]);
   await browserFiles.chooseFolder();
   const { items } = await browserFiles.scan();
@@ -198,11 +235,12 @@ test("a crop that becomes PNG never replaces another picture", async () => {
 });
 
 // A browser without direct access to folders hands over a list of files.
-function selectFiles(paths) {
+function selectFiles(paths, manifest = setManifest("yozai")) {
   const selected = paths.map((path) => ({
     name: path.split("/").at(-1),
     webkitRelativePath: path,
     size: 3,
+    text: async () => manifest,
   }));
   return createHarness([], {
     windowRef: {},
@@ -220,7 +258,7 @@ function selectFiles(paths) {
 }
 
 test("a generated set is recognised in a list of files too", async () => {
-  const browserFiles = selectFiles(["Lesson/manifest.json", "Lesson/yozai/001.png", `Lesson/${ARCHIVE}/001.png`]);
+  const browserFiles = selectFiles(["Lesson/manifest.json", "Lesson/yozai/001.png", `Lesson/${ARCHIVE}/001.png`, "Lesson/notes/001.png"]);
   await browserFiles.chooseFolder();
   assert.deepEqual((await browserFiles.scan()).items.map((item) => item.folder), ["Lesson/yozai"]);
 });
@@ -233,4 +271,81 @@ test("a browser that only reads folders lists the top level and refuses a crop",
   assert.equal(browserFiles.canRescan(), false);
   assert.equal(browserFiles.canWrite(items[0]), false);
   await assert.rejects(browserFiles.saveCrop(items[0], "cropped"), { message: READ_ONLY_MESSAGE });
+});
+
+test("a foreign manifest does not turn a folder into a set", async () => {
+  for (const manifest of ['{"name": "extension"}', '{"characters": [], "files": ["a"]}', "not JSON", "null"]) {
+    const project = memoryDirectory("project", { "manifest.json": manifest, "icon.png": "icon" });
+    (await project.getDirectoryHandle("node_modules", { create: true })).put("logo.png", "logo");
+    const { items } = await openFolder(project);
+    assert.deepEqual(Object.keys(items), ["icon.png"]);
+
+    const listed = selectFiles(["project/manifest.json", "project/icon.png", "project/node_modules/logo.png"], manifest);
+    await listed.chooseFolder();
+    assert.deepEqual((await listed.scan()).items.map((item) => item.name), ["icon.png"]);
+  }
+});
+
+test("an entry that cannot be read is left out of the list", async () => {
+  const directory = memoryDirectory("practice", { "gone.png": "gone", "kept.png": "kept" });
+  directory.unreadable.add("gone.png");
+  const { items } = await openFolder(directory);
+  assert.deepEqual(Object.keys(items), ["kept.png"]);
+});
+
+test("overlapping crops from two tabs keep both originals and both results", async () => {
+  const directory = memoryDirectory("practice", { "symbol.svg": "<svg/>", "symbol.gif": "gif" });
+  const lockManager = memoryLocks();
+  const first = await openFolder(directory, { lockManager });
+  const second = await openFolder(directory, { lockManager });
+
+  await Promise.all([
+    first.browserFiles.saveCrop(first.items["symbol.svg"], "from svg"),
+    second.browserFiles.saveCrop(second.items["symbol.gif"], "from gif"),
+  ]);
+  assert.deepEqual(await directory.texts(), { "symbol.png": "from svg", "symbol-2.png": "from gif" });
+  assert.deepEqual(await directory.directories.get(ARCHIVE).texts(), { "symbol.svg": "<svg/>", "symbol.gif": "gif" });
+});
+
+test("the second of two overlapping crops of one picture is refused, the original stays", async () => {
+  const directory = memoryDirectory("practice", { "symbol.png": "original" });
+  const lockManager = memoryLocks();
+  const first = await openFolder(directory, { lockManager });
+  const second = await openFolder(directory, { lockManager });
+
+  const [done, refused] = await Promise.allSettled([
+    first.browserFiles.saveCrop(first.items["symbol.png"], "first crop"),
+    second.browserFiles.saveCrop(second.items["symbol.png"], "second"),
+  ]);
+  assert.equal(done.status, "fulfilled");
+  assert.match(refused.reason.message, /has changed since it was opened/);
+  assert.deepEqual(await directory.texts(), { "symbol.png": "first crop" });
+  assert.deepEqual(await directory.directories.get(ARCHIVE).texts(), { "symbol.png": "original" });
+});
+
+test("a failed write aborts its stream and leaves no extra copy", async () => {
+  for (const [name, target] of [["symbol.png", "symbol.png"], ["symbol.svg", "symbol.png"]]) {
+    const directory = memoryDirectory("practice", { [name]: "original" });
+    const { browserFiles, items } = await openFolder(directory);
+    directory.failing.set(target, "write");
+    await assert.rejects(browserFiles.saveCrop(items[name], "cropped"), { name: "QuotaExceededError" });
+    assert.deepEqual(directory.aborted, [target]);
+    assert.deepEqual(await directory.texts(), { [name]: "original" });
+    assert.equal(directory.directories.size, 0);
+  }
+});
+
+test("a failed write removes only its own copy, and none if the file itself was spoilt", async () => {
+  const directory = memoryDirectory("practice", { "symbol.png": "original" });
+  const archive = await directory.getDirectoryHandle(ARCHIVE, { create: true });
+  archive.put("symbol.png", "older");
+  const { browserFiles, items } = await openFolder(directory);
+
+  directory.failing.set("symbol.png", "write");
+  await assert.rejects(browserFiles.saveCrop(items["symbol.png"], "cropped"), { name: "QuotaExceededError" });
+  assert.deepEqual(await archive.texts(), { "symbol.png": "older" });
+
+  directory.failing.set("symbol.png", "cut");
+  await assert.rejects(browserFiles.saveCrop(items["symbol.png"], "cropped"), /not written completely/);
+  assert.deepEqual(await archive.texts(), { "symbol.png": "older", "symbol-2.png": "original" });
 });
