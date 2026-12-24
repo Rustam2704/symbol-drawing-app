@@ -519,8 +519,12 @@ export function createSessionStore({
       // A record of which all is taken tells nothing, so that a page which only loads changes none.
       const isWaiting = nextOpening === "failed" || nextOpening === "unavailable";
       const hasWaitingPart = isWaiting && changed.length > 0 && held.replaces === held.revision;
+      // The right to replace the record of these very strokes, or none where there is no record,
+      // is what a reload takes a record to have anyway: told, it would change the text of the
+      // record at the first load after it.
+      const hasOwnRight = isWaiting && held.replaces !== null && held.replaces !== held.revision;
       const rights = {
-        replaces: isWaiting ? held.replaces : undefined,
+        replaces: hasOwnRight ? held.replaces : undefined,
         waits: hasWaitingPart ? listFormer(sharedContent, changed) : undefined,
       };
       const reload = writeTab(own, makeRecord(nextContent, { ...nextLineage, ...rights }), nextOpening === "kept");

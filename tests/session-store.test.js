@@ -1150,6 +1150,30 @@ test("a stroke drawn while the shared storage could not be used gets there after
   assert.equal(recordOf(shared).strokes.length, 2);
 });
 
+test("a page that only loads changes no record while the shared storage cannot be used", () => {
+  for (const wasUsable of [false, true]) {
+    const [tab, shared] = [memoryStorage(), memoryStorage()];
+    let isUsable = wasUsable;
+    const open = () => {
+      const store = createSessionStore({
+        getStorages: () => [tab, isUsable ? shared : null],
+        tab: ensureTabIdentity({ getStorage: () => tab }),
+      });
+      return { store, session: store.read() };
+    };
+    // Never usable, or gone after the drawing was stored there.
+    const first = open();
+    first.store.write({ folder: "images", strokes: addStroke() });
+    isUsable = false;
+    const written = textOf(tab);
+    for (const page of [open(), open()]) {
+      assert.deepEqual(load(page), { reload: "kept", nextOpening: "unavailable" }, `usable before: ${wasUsable}`);
+      assert.equal(textOf(tab), written, `usable before: ${wasUsable}`);
+      assert.equal(first.store.isBehind(), false, `usable before: ${wasUsable}`);
+    }
+  }
+});
+
 test("what no program wrote about a waiting change does not keep the drawing from being read", (t) => {
   t.mock.method(console, "warn", () => {});
   const { shared, openTab } = browser();
