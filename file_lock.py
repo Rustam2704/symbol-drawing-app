@@ -7,10 +7,11 @@ The holder removes the file when it is done.
 
 import errno
 import os
-import sys
 import threading
 import weakref
 from contextlib import suppress
+
+from program_log import say
 
 try:
     import fcntl
@@ -77,7 +78,7 @@ class HeldLock:
             try:
                 release()
             except OSError as error:
-                _say(f"The lock file {self._path} was released with an error: {error}")
+                say(f"The lock file {self._path} was released with an error: {error}")
 
     def _unlock_on_windows(self):
         if not fcntl and self.proves_death:
@@ -163,15 +164,7 @@ def _discard(descriptor, path):
     try:
         os.close(descriptor)
     except OSError as error:
-        _say(f"The lock file {path} was closed with an error: {error}")
-
-
-def _say(message):
-    """Tell the log. A program without a log (closed, or none at all) goes on as if it had been told."""
-    try:
-        print(message, file=sys.stderr)
-    except (OSError, ValueError, AttributeError):
-        pass
+        say(f"The lock file {path} was closed with an error: {error}")
 
 
 def _open(path, access):

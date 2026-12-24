@@ -8,10 +8,12 @@ import socket
 import subprocess
 import sys
 import time
+import traceback
 from email.utils import formatdate
 from pathlib import Path
 
 from native_file_dialogs import DialogAbandoned, select_image_folder, select_image_or_pdf
+from program_log import say
 
 from server_library import (
     IMAGE_EXTENSIONS,
@@ -23,6 +25,7 @@ from server_library import (
     file_version,
     list_library_items,
     make_item,
+    refuse_unreadable_name,
     resolve_folder,
     resolve_named_file,
     resolve_selected_library_file,
@@ -172,6 +175,12 @@ def is_hidden(typed_path, real_path, root, real_root):
     return any(name.startswith(".") for name in (*typed, *real))
 
 
+# What a request says may hold control characters, which would drive the terminal that shows the log.
+_LOG_ESCAPES = str.maketrans(
+    {code: f"\\x{code:02x}" for code in (*range(0x20), *range(0x7F, 0xA0))} | {ord("\\"): "\\\\"}
+)
+
+
 class DrawingAppHandler(SimpleHTTPRequestHandler):
     # Fixed here because Windows takes these types from its registry, where other programs
     # change them; a module with a wrong type is refused by the browser.
@@ -197,6 +206,10 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
         # One line per request says nothing to the user, and a console window that is held
         # by a text selection would block every answer.
         pass
+
+    def log_message(self, format, *args):
+        message = (format % args).translate(_LOG_ESCAPES)
+        say(f"{self.address_string()} - - [{self.log_date_time_string()}] {message}")
 
     def send_response(self, code, message=None):
         self.answer_started = True
@@ -423,6 +436,10 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
     def generate_symbol_set(self):
         try:
             payload = self.read_json()
+            # A set that cannot be named to the page is not made. The answer names it both as
+            # it lies in the program's folder and as resolved, should "study-sets" be a link.
+            refuse_unreadable_name(STUDY_SETS)
+            refuse_unreadable_name(STUDY_SETS.resolve())
             folder, manifest = generate_study_set(
                 payload.get("name"), payload.get("text"), payload.get("fonts")
             )
@@ -599,6 +616,11 @@ class DrawingAppServer(ThreadingHTTPServer):
     def is_stale(self):
         return self.identity.is_stale()
 
+    def handle_error(self, request, client_address):
+        # The base class prints here itself: without a log that would end the thread of the
+        # request in the middle of its clean-up.
+        say(f"The request from {client_address} failed:\n{traceback.format_exc().rstrip()}")
+
 
 def ask_port_holder(port):
     """What the server on the port says about itself, or None if it does not say it.
@@ -665,7 +687,7 @@ def leave_taken_port(error, identity):
             f"holds port {PORT}. Stop it, or start this one on another port: "
             f"PORT={PORT + 1} ./start-app.sh"
         )
-    print(f"The drawing app is already running: http://127.0.0.1:{PORT}", flush=True)
+    say(f"The drawing app is already running: http://127.0.0.1:{PORT}", sys.stdout)
     sys.exit(0)
 
 
@@ -682,11 +704,11 @@ def main():
         # Before anything is served. A set that another server is building right now is safe:
         # its builder holds the lock of its folder.
         discard_unfinished_sets()
-        print(f"Drawing app server: http://127.0.0.1:{PORT}", flush=True)
+        say(f"Drawing app server: http://127.0.0.1:{PORT}", sys.stdout)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
-            print("\nDrawing app server stopped.")
+            say("\nDrawing app server stopped.", sys.stdout)
 
 
 if __name__ == "__main__":

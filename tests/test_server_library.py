@@ -192,7 +192,7 @@ class ServerLibraryTests(unittest.TestCase):
             with patch("sys.stderr"):
                 self.assertEqual([item["name"] for item in list_library_items(folder)], ["font.svg"])
                 # A folder that is no set has nothing else to show and says why.
-                with self.assertRaises(PermissionError):
+                with self.assertRaisesRegex(ValueError, "No permission to look into the folder"):
                     list_library_items(folder / "locked")
             (folder / "locked").chmod(0o700)
 

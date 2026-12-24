@@ -3,7 +3,6 @@ import json
 import os
 import re
 import shutil
-import sys
 import time
 import unicodedata
 import zlib
@@ -12,6 +11,8 @@ from uuid import uuid4
 from xml.etree import ElementTree
 
 from file_lock import hold, try_hold
+from folder_entries import FILE, examine_entry
+from program_log import say
 
 
 ROOT = Path(__file__).resolve().parent
@@ -395,7 +396,7 @@ def _discard_unfinished_files(cache_dir):
                 path.unlink(missing_ok=True)
     except OSError as error:
         # Leftover files are no reason not to draw a symbol; the next one tries again.
-        print(f"Cannot remove the unfinished files in {cache_dir}: {error}", file=sys.stderr)
+        say(f"Cannot remove the unfinished files in {cache_dir}: {error}")
 
 
 def _write_whole(output, write):
@@ -456,8 +457,7 @@ def _use_read_only_cache(font_key, font_path, output, error):
     if font_key not in _read_only_caches:
         _read_only_caches.add(font_key)
         label = FONT_SOURCES[font_key]["label"]
-        print(f"The cache of {label} cannot be written: its pictures are used as they are: {error}",
-              file=sys.stderr)
+        say(f"The cache of {label} cannot be written: its pictures are used as they are: {error}")
     return output
 
 
@@ -626,12 +626,14 @@ def read_study_set(folder):
     object (font key -> list) whose every value is a list and whose every key is the plain name
     of one folder: more than dots and spaces, without "/", "\\", ":" and NUL. The mere presence
     of a manifest.json says nothing. web/browser-files.js follows the same rule.
+
+    ValueError for a folder that cannot be entered: whether it is a set cannot be known.
     """
     path = Path(folder) / "manifest.json"
+    # Anything but an ordinary file (a pipe, a device) could keep the reader waiting for ever.
+    if examine_entry(path) != FILE:
+        return None
     try:
-        # Anything but an ordinary file (a pipe, a device) could keep the reader waiting for ever.
-        if not path.is_file():
-            return None
         manifest = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError, RecursionError):
         return None
@@ -671,7 +673,7 @@ def discard_unfinished_sets():
                     shutil.rmtree(building)
         except OSError as error:
             # Leftover files are no reason not to start.
-            print(f"Cannot remove the unfinished set {building}: {error}", file=sys.stderr)
+            say(f"Cannot remove the unfinished set {building}: {error}")
 
 
 def describe_study_set(folder):
@@ -705,12 +707,14 @@ def list_study_sets():
     for folder in STUDY_SETS.iterdir():
         if folder.name.startswith("."):
             continue
+        # Refused here, "study-sets" itself cannot be entered: that is no list without sets.
+        examine_entry(folder)
         try:
             made_at = (folder / "manifest.json").stat().st_mtime
             dated.append((made_at, describe_study_set(folder)))
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             # Broken, just removed or not written by this program; the other sets stay available.
-            print(f"The study set {folder} is left out of the list: {error!r}", file=sys.stderr)
+            say(f"The study set {folder} is left out of the list: {error!r}")
             continue
     return [description for _, description in sorted(dated, key=lambda item: item[0], reverse=True)]
 

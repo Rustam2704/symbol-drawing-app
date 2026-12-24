@@ -4,7 +4,6 @@ import os
 import re
 import shutil
 import stat
-import sys
 from contextlib import suppress
 from io import BytesIO
 from pathlib import Path
@@ -12,6 +11,8 @@ from urllib.parse import quote
 from uuid import uuid4
 
 from file_lock import hold
+from folder_entries import GONE, examine_entry
+from program_log import say
 from symbol_library import flush_folder, read_study_set, set_font_folders
 
 
@@ -155,48 +156,66 @@ def list_library_items(folder):
 
 
 def _is_gone(path):
-    """Whether nothing has this name any more; a broken link or an unreadable entry still has it."""
-    try:
-        os.lstat(path)
-    except (FileNotFoundError, NotADirectoryError):
-        return True
-    except (OSError, UnicodeEncodeError):
-        return False
-    return False
+    """Whether nothing has this name any more; a broken link or an unreadable entry still has it.
+
+    ValueError when the folder cannot be entered: then none of its pictures can be seen.
+    """
+    return examine_entry(path) == GONE
 
 
 def _read_library_items(folder):
     """Return the items by one reading of the names, and whether a name disappeared since."""
     study_set = read_study_set(folder)
     if study_set is None:
-        entries = list(folder.iterdir())
+        found, is_outdated = _read_folder_items(folder)
     else:
-        # A generated set keeps its pictures in a folder for every font.
-        entries = []
-        for font, font_folder in set_font_folders(folder, study_set).items():
-            if font == ARCHIVE_FOLDER:
-                # The originals kept from crops are never pictures of a set.
-                continue
-            try:
-                entries.extend(font_folder.iterdir())
-            except OSError as error:
-                # One font that cannot be read must not hide the others.
-                print(f"The pictures in {font_folder} are left out of the list: {error}", file=sys.stderr)
+        found, is_outdated = _read_set_items(folder, study_set)
+    found.sort(key=lambda pair: str(pair[0]).casefold())
+    return [item for _, item in found], is_outdated
 
-    items = []
+
+def _read_set_items(folder, study_set):
+    """Do what _read_folder_items does for a generated set, which has a folder for every font."""
+    found = []
     is_outdated = False
-    for path in sorted(entries, key=lambda entry: str(entry).casefold()):
+    has_read_a_font = False
+    refusals = []
+    for font, font_folder in set_font_folders(folder, study_set).items():
+        if font == ARCHIVE_FOLDER:
+            # The originals kept from crops are never pictures of a set.
+            continue
+        try:
+            pictures, has_lost_a_name = _read_folder_items(font_folder)
+        except (OSError, ValueError) as error:
+            # One font that cannot be read must not hide the others.
+            say(f"The pictures in {font_folder} are left out of the list: {error}")
+            refusals.append(error)
+            continue
+        has_read_a_font = True
+        found.extend(pictures)
+        is_outdated = is_outdated or has_lost_a_name
+    if refusals and not has_read_a_font:
+        # With every font left out, an empty list would say that the set has no pictures.
+        raise ValueError(f"No font folder of the set {folder} can be read: {refusals[0]}")
+    return found, is_outdated
+
+
+def _read_folder_items(folder):
+    """Return (path, item) for the pictures in the folder, and whether a name disappeared."""
+    found = []
+    is_outdated = False
+    for path in folder.iterdir():
         if path.suffix.lower() not in LIBRARY_EXTENSIONS:
             continue
         try:
             if path.is_file():
-                items.append(make_item(path))
+                found.append((path, make_item(path)))
                 continue
         except (OSError, UnicodeEncodeError):
             # One unreadable entry or a name that is not valid text must not hide the others.
             pass
         is_outdated = is_outdated or _is_gone(path)
-    return items, is_outdated
+    return found, is_outdated
 
 
 def decode_image_data_url(data_url):
@@ -283,7 +302,7 @@ def remove_own_file(path, kept_as=None):
                     # Both names are the same file with the same rights.
                     kept_as.chmod(rights)
     except OSError as error:
-        print(f"Cannot remove the unfinished file {path}: {error}", file=sys.stderr)
+        say(f"Cannot remove the unfinished file {path}: {error}")
 
 
 def is_second_name(path, source):
@@ -359,7 +378,7 @@ def discard_unfinished_crops(folder, archive_dir):
         try:
             leftovers = [path for path in place.iterdir() if name.fullmatch(path.name)]
         except OSError as error:
-            print(f"Cannot look for unfinished files in {place}: {error}", file=sys.stderr)
+            say(f"Cannot look for unfinished files in {place}: {error}")
             continue
         for path in leftovers:
             remove_own_file(path)

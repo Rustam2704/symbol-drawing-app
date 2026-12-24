@@ -301,7 +301,11 @@ window.addEventListener("resize", updateLayout);
 async function loadSets() {
   try {
     const response = await fetch("/api/symbol-sets", { cache: "no-store" });
-    if (!response.ok) throw new Error(`the server answered ${response.status}.`);
+    if (!response.ok) {
+      // The server says why, e.g. a folder of the sets that it has no permission to look into.
+      const answer = await response.json().catch(() => null);
+      throw new Error(answer?.error || `the server answered ${response.status}.`);
+    }
     sets = (await response.json()).sets || [];
   } catch (error) {
     console.error(error);

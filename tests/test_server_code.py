@@ -1,5 +1,6 @@
 """The server tells which version of its own code it runs."""
 
+import io
 import json
 import os
 import socket
@@ -169,12 +170,12 @@ class SecondStartTests(unittest.TestCase):
             patch("server.PORT", holder.server_port),
             patch("server.discard_unfinished_sets") as discard,
             patch.dict(os.environ, {"http_proxy": "http://127.0.0.1:9", "no_proxy": ""}),
-            patch("builtins.print") as printed,
+            patch("sys.stdout", new_callable=io.StringIO) as printed,
             self.assertRaises(SystemExit) as ended,
         ):
             server.main()
         discard.assert_not_called()
-        return ended.exception.code, [call.args[0] for call in printed.call_args_list]
+        return ended.exception.code, printed.getvalue().splitlines()
 
     def holder(self, answer):
         handler = type("FakeHolder", (Holder,), {"answer": answer})
