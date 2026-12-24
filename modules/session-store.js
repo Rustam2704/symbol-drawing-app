@@ -184,14 +184,13 @@ function listParts(fields) {
   return CONTENT_PARTS.filter((part) => part.some((field) => fields.includes(field))).flat();
 }
 
-// The fields that the shared record does not have from a page yet: those of the parts that differ
-// between two described contents (`before`, null when there is none, and `now`) and those that were
-// `waiting` for it already.
-function listChanged(before, now, waiting) {
+// The fields of the parts that differ between two described contents: `before`, null when there
+// is none, and `now`.
+function listChanged(before, now) {
   const former = JSON.parse(before);
   const latest = JSON.parse(now);
-  const isChanged = (field) => JSON.stringify(former?.[field]) !== JSON.stringify(latest[field]);
-  return listParts(CONTENT_PARTS.flat().filter((field) => waiting.includes(field) || isChanged(field)));
+  return listParts(CONTENT_PARTS.flat()
+    .filter((field) => JSON.stringify(former?.[field]) !== JSON.stringify(latest[field])));
 }
 
 // The content of a record with only these fields replaced by those of a described content.
@@ -201,12 +200,21 @@ function addChanges(head, fields, now, revision) {
   return describe({ ...head, ...Object.fromEntries(fields.map((field) => [field, latest[field]])) }, revision);
 }
 
-// The fields of a tab's record that the shared record has not taken: the record names them in
-// `waits`. One that has the right to replace the shared record and does not tell which of it waits,
-// waits with all of it.
-function readWaiting({ replaces, waits }) {
-  if (Array.isArray(waits)) return listParts(waits);
-  return replaces ? CONTENT_PARTS.flat() : [];
+// What a tab's record tells of the content that the shared record has taken, where it is not the
+// content of the tab's record itself: these fields as they are in the described content `before`,
+// null for a field that has nothing there.
+function listFormer(before, fields) {
+  const former = JSON.parse(before);
+  return Object.fromEntries(fields.map((field) => [field, former?.[field] ?? null]));
+}
+
+// The described content that the shared record has taken, from the content of a tab's record and
+// what `listFormer` has put into the record as `waits`. It is only ever compared with, field by
+// field, so whatever else stands there tells nothing.
+function restoreFormer(content, waits) {
+  if (waits === null || typeof waits !== "object") return content;
+  // Without its empty values, like every described content.
+  return JSON.stringify({ ...JSON.parse(content), ...waits }, (key, value) => value ?? undefined);
 }
 
 // What a stored record is known by: its revision or, when it is damaged or has none, a number made
@@ -247,11 +255,9 @@ export function createSessionStore({
   let content = null;
   let lineage = null;
   // The content up to which the changes of this page are in the shared record, null when none of
-  // it is: `content`, but for a change that the shared record has not taken. `waiting` are the
-  // fields of such a change that was made before this page was loaded: the tab's record names them,
-  // and what they were before is not known here.
+  // it is: `content`, but for a change that the shared record has not taken. The tab's record tells
+  // where the two differ, so that a reload knows as much as the page did.
   let sharedContent = null;
-  let waiting = [];
   // The name of this page in the versions that it makes, and how many it has stored.
   const page = createRandomName();
   let changes = 0;
@@ -262,7 +268,6 @@ export function createSessionStore({
     content = null;
     lineage = null;
     sharedContent = null;
-    waiting = [];
   }
 
   function storages() {
@@ -428,8 +433,7 @@ export function createSessionStore({
           remember(saved, session.strokes);
           content = describe(saved, held.revision);
           // What the shared record did not take of this record waits for it after a reload, too.
-          sharedContent = content;
-          waiting = readWaiting(saved);
+          sharedContent = restoreFormer(content, saved.waits);
           lineage = tab === null ? null : readLineage(saved);
           return session;
         } catch {
@@ -494,21 +498,20 @@ export function createSessionStore({
       // opening shows the one that was stored last. With a new stroke the page stores all that it
       // shows: the stroke was drawn over that.
       const sharedLine = isOfAnotherTab ? drawer.line : nextLineage && { tab, ...nextLineage };
-      const changed = listChanged(sharedContent, nextContent, waiting);
+      const changed = listChanged(sharedContent, nextContent);
       const sharedRecord = makeRecord(
         drawer === null ? nextContent : addChanges(drawer.head, changed, nextContent, revision),
         { ...sharedLine },
       );
       const nextOpening = writeShared(shared, sharedRecord, isChanged);
-      if (nextOpening === "kept") {
-        sharedContent = nextContent;
-        waiting = [];
-      }
-      // The right to replace the shared record outlives a reload, and so does the knowledge of
-      // what waits for it: without it a reloaded page would put all that it shows over what the
-      // other tabs have changed meanwhile.
-      const rights = nextOpening === "failed" ? { replaces: held.replaces, waits: changed } : {};
-      const reload = writeTab(own, makeRecord(nextContent, { ...nextLineage, ...rights }), nextOpening === "kept");
+      if (nextOpening === "kept") sharedContent = nextContent;
+      // The right to replace the shared record outlives a reload, and so does the knowledge of what
+      // the shared record has not taken, whyever it has not: without it a reloaded page would drop
+      // the change, or put all that it shows over what the other tabs have changed meanwhile. A
+      // record of which all is taken tells nothing, so that a page which only loads changes none.
+      const waits = nextOpening !== "kept" && changed.length ? listFormer(sharedContent, changed) : undefined;
+      const replaces = nextOpening === "failed" ? held.replaces : undefined;
+      const reload = writeTab(own, makeRecord(nextContent, { ...nextLineage, replaces, waits }), nextOpening === "kept");
       if (reload === "kept" || nextOpening === "kept") {
         content = nextContent;
         lineage = nextLineage;

@@ -1026,7 +1026,7 @@ test("a change that waits over a reload does not take with it what another tab h
       shared.setItem = refuse;
       assert.deepEqual(changeOn(page, { folder: "other" }), { reload: "kept", nextOpening: "failed" }, `${kind}, ${who}`);
       // The tab's record tells a reload what waits, and a page that only loads leaves it as it is.
-      assert.deepEqual(recordOf(page.view).waits, ["folder"], `${kind}, ${who}`);
+      assert.deepEqual(recordOf(page.view).waits, { folder: "images" }, `${kind}, ${who}`);
       const reloaded = page.reload();
       const waitingRecord = textOf(reloaded.view);
       assert.deepEqual(load(reloaded), { reload: "kept", nextOpening: "failed" }, `${kind}, ${who}`);
@@ -1045,6 +1045,53 @@ test("a change that waits over a reload does not take with it what another tab h
       assertPlace(recordOf(shared), 33, `${kind}, ${who}`);
     }
   }
+});
+
+test("a change that waited over a reload and was taken back leaves the part to the other tabs", (t) => {
+  t.mock.method(console, "warn", () => {});
+  for (const kind of BROWSERS) {
+    const { shared, openTab } = browserWithDrawing(kind);
+    const [page, other] = [openTab().openPage(), openTab().openPage()];
+    [page, other].forEach(load);
+    const accept = shared.setItem;
+    shared.setItem = refuse;
+    changeOn(page, { folder: "other" });
+    const reloaded = page.reload();
+    // Back to what the shared record has: nothing waits any more, and the record says so.
+    assert.deepEqual(changeOn(reloaded, { folder: "images" }), { reload: "kept", nextOpening: "failed" }, kind);
+    assert.equal("waits" in recordOf(reloaded.view), false, kind);
+
+    shared.setItem = accept;
+    assert.deepEqual(changeOn(other, { folder: "third" }), KEPT, kind);
+    assert.deepEqual(load(reloaded.reload()), KEPT, kind);
+    assert.equal(recordOf(shared).folder, "third", kind);
+  }
+});
+
+test("a change made while the shared storage could not be used waits for it over a reload", () => {
+  const shared = memoryStorage();
+  let isUsable = true;
+  const openIn = (storage) => {
+    const store = createSessionStore({
+      getStorages: () => [storage, isUsable ? shared : null],
+      tab: ensureTabIdentity({ getStorage: () => storage }),
+    });
+    return { store, session: store.read() };
+  };
+  const [drawing, other] = [memoryStorage(), memoryStorage()];
+  openIn(drawing).store.write({ folder: "images", penColor: BLACK, strokes: addStroke() });
+  const guest = openIn(other);
+  assert.deepEqual(load(guest), KEPT);
+
+  isUsable = false;
+  assert.deepEqual(changeOn(guest, { folder: "other" }), { reload: "kept", nextOpening: "unavailable" });
+  const reloaded = openIn(other);
+  assert.equal(reloaded.session.folder, "other");
+  // Usable again, and the tab that drew has taken another pen meanwhile.
+  isUsable = true;
+  assert.deepEqual(changeOn(openIn(drawing), { penColor: GREEN }), KEPT);
+  assert.deepEqual(load(reloaded), KEPT);
+  assert.deepEqual([recordOf(shared).folder, recordOf(shared).penColor], ["other", GREEN]);
 });
 
 test("the pens of a theme are changed under another tab's drawing as one", () => {
