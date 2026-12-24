@@ -4,21 +4,24 @@ import { calculateRangePercent } from "./ui-utils.js";
 // the touch away. Nobody has chosen that position, so whoever keeps the value notes it in `onStart`
 // and puts it back in `onCancel`.
 export function watchPress(input, { onStart, onCancel }) {
-  let press = null;
+  // The pointers that are down on the slider. A press lasts from the first of them to the last.
+  const down = new Set();
 
   input.addEventListener("pointerdown", (event) => {
-    // A second finger finds the thumb already moved by the first one.
-    if (press?.type === event.pointerType && !event.isPrimary) return;
-    press = { id: event.pointerId, type: event.pointerType };
-    onStart();
+    // A first pointer begins the press, also after one whose release was never reported. A second
+    // finger finds the thumb already moved by the first.
+    if (event.isPrimary || !down.size) {
+      down.clear();
+      onStart();
+    }
+    down.add(event.pointerId);
   });
   input.addEventListener("pointerup", (event) => {
-    if (event.pointerId === press?.id) press = null;
+    // What a lifted finger has set is chosen: a finger that stays goes back to that.
+    if (down.delete(event.pointerId) && down.size) onStart();
   });
   input.addEventListener("pointercancel", (event) => {
-    if (event.pointerId !== press?.id) return;
-    press = null;
-    onCancel();
+    if (down.delete(event.pointerId)) onCancel();
   });
 }
 

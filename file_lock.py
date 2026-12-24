@@ -77,7 +77,7 @@ class HeldLock:
             try:
                 release()
             except OSError as error:
-                print(f"The lock file {self._path} was released with an error: {error}", file=sys.stderr)
+                _say(f"The lock file {self._path} was released with an error: {error}")
 
     def _unlock_on_windows(self):
         if not fcntl and self.proves_death:
@@ -163,7 +163,15 @@ def _discard(descriptor, path):
     try:
         os.close(descriptor)
     except OSError as error:
-        print(f"The lock file {path} was closed with an error: {error}", file=sys.stderr)
+        _say(f"The lock file {path} was closed with an error: {error}")
+
+
+def _say(message):
+    """Tell the log. A program without a log (closed, or none at all) goes on as if it had been told."""
+    try:
+        print(message, file=sys.stderr)
+    except (OSError, ValueError, AttributeError):
+        pass
 
 
 def _open(path, access):

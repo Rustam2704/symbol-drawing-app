@@ -191,6 +191,24 @@ class FileLockTests(unittest.TestCase):
         self.assertFalse(self.path.exists())
 
     @needs_flock
+    def test_complaint_of_the_disk_with_the_log_closed_still_leaves_the_lock_free(self):
+        real_close = os.close
+
+        def close_like_such_a_disk(descriptor):
+            real_close(descriptor)
+            raise OSError(errno.EIO, "Input/output error")
+
+        closed_log = StringIO()
+        closed_log.close()
+        with patch("file_lock.os.close", side_effect=close_like_such_a_disk), patch("sys.stderr", closed_log):
+            with hold(self.path) as lock:
+                self.assertTrue(lock.proves_death)
+        # Nothing of the first holder is left: the lock is given at once.
+        held = try_hold(self.path)
+        self.assertIsNotNone(held)
+        held.__exit__(None, None, None)
+
+    @needs_flock
     def test_folder_gone_between_the_two_openings_is_told_to_the_caller(self):
         real_open = os.open
 

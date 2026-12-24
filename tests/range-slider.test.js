@@ -109,3 +109,17 @@ test("a cancelled press goes back to what the program has set meanwhile", () => 
   assert.equal(slider.value, 6.5);
   assert.deepEqual(reported, [8.77, 6.5]);
 });
+
+test("a second finger that is taken away goes back to what the lifted first one has set", () => {
+  const { drag, pointer, reported, shown } = createHarness();
+  pointer("pointerdown", 2);
+  drag("700");
+  pointer("pointerdown", 3, { isPrimary: false });
+  pointer("pointerup", 2);
+  const chosen = shown();
+  drag("120");
+  pointer("pointercancel", 3);
+  assert.deepEqual(shown(), chosen);
+  assert.deepEqual(reported, [7, 1.2, 7]);
+});
+
