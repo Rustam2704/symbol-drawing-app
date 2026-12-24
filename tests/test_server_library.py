@@ -103,6 +103,8 @@ class ServerLibraryTests(unittest.TestCase):
         for name in ("trad: 龍 #2.svg", "data:x.SVG", "a?b=c.svg", "http://x/y.svg"):
             self.assertEqual(server_library.type_of(name), "image/svg+xml", name)
         self.assertEqual(server_library.type_of("page 1.PDF"), "application/pdf")
+        self.assertEqual(server_library.type_of("a.avif"), "image/avif")
+        self.assertEqual(server_library.type_of("a.ico"), "image/vnd.microsoft.icon")
         self.assertEqual(server_library.type_of("notes.txt"), "application/octet-stream")
         self.assertEqual(server_library.type_of(".png"), "application/octet-stream")
         self.assertEqual(set(server_library.FILE_TYPES), server_library.LIBRARY_EXTENSIONS)
@@ -1331,6 +1333,7 @@ class ServerStartTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "is not free"):
                     server.main()
             ask.assert_called_once_with(server.PORT)
+            self.assertIsInstance(create.call_args.kwargs["identity"], server.CodeIdentity)
             self.assertEqual(calls.mock_calls, [])
 
 

@@ -2,12 +2,14 @@
 
 import json
 import os
+import socket
+import time
 import unittest
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 from unittest.mock import patch
 
 import server
@@ -93,13 +95,16 @@ class ServerCodeTests(unittest.TestCase):
 
     def test_the_server_names_its_code_and_process(self):
         started_with = CodeIdentity(self.files).code
-        self.assertEqual(
-            self.about(), {"ok": True, "code": started_with, "stale": False, "pid": os.getpid()}
-        )
+        expected = {
+            "ok": True,
+            "code": started_with,
+            "stale": False,
+            "pid": os.getpid(),
+            "root": str(server.ROOT),
+        }
+        self.assertEqual(self.about(), expected)
         change(self.files[0])
-        self.assertEqual(
-            self.about(), {"ok": True, "code": started_with, "stale": True, "pid": os.getpid()}
-        )
+        self.assertEqual(self.about(), {**expected, "stale": True})
 
     def test_foreign_pages_get_no_answer(self):
         status, _, _ = self.request("/api/server", headers={"Sec-Fetch-Site": "cross-site"})
@@ -185,9 +190,10 @@ class SecondStartTests(unittest.TestCase):
 
     def test_other_or_stale_code_is_named_as_an_older_version(self, _chdir):
         this = server.code_identity().code
+        root = str(server.ROOT)
         for answer in (
-            {"ok": True, "code": "other", "stale": False, "pid": 4321},
-            {"ok": True, "code": this, "stale": True, "pid": 4321},
+            {"ok": True, "code": "other", "stale": False, "pid": 4321, "root": root},
+            {"ok": True, "code": this, "stale": True, "pid": 4321, "root": root},
         ):
             with self.subTest(answer=answer):
                 holder = self.holder(answer)
@@ -199,13 +205,86 @@ class SecondStartTests(unittest.TestCase):
                 )
                 self.assertEqual(printed, [])
 
+    def test_the_same_code_in_another_folder_is_another_copy(self, _chdir):
+        folder, _ = fake_program(self)
+        answer = {
+            "ok": True,
+            "code": server.code_identity().code,
+            "stale": False,
+            "pid": 4321,
+            "root": str(folder),
+        }
+        holder = self.holder(answer)
+        port = holder.server_port
+        message, printed = self.start_against(holder)
+        self.assertEqual(
+            message,
+            f"Another copy of the drawing app (folder {folder}, process 4321) holds port {port}. "
+            f"Stop it, or start this one on another port: PORT={port + 1} ./start-app.sh",
+        )
+        self.assertEqual(printed, [])
+
+    def test_the_own_code_that_cannot_be_read_is_not_a_taken_port(self, _chdir):
+        with (
+            patch("server.code_identity", side_effect=PermissionError(13, "Permission denied")),
+            patch("server.DrawingAppServer") as create,
+            self.assertRaises(PermissionError),
+        ):
+            server.main()
+        create.assert_not_called()
+
     def test_a_holder_that_does_not_tell_its_code(self, _chdir):
-        for answer in (None, {"ok": False}, ["not", "an", "object"]):
+        without_root = {"ok": True, "code": "other", "stale": False, "pid": 4321}
+        for answer in (None, {"ok": False}, ["not", "an", "object"], without_root):
             with self.subTest(answer=answer):
                 holder = self.holder(answer)
                 message, _ = self.start_against(holder)
                 self.assertRegex(message, rf"^Port {holder.server_port} is not free \(.+\): an older copy")
                 self.assertTrue(message.endswith("Stop it and start the app again."))
+
+
+class PortQuestionTests(unittest.TestCase):
+    def test_a_holder_that_trickles_is_left_after_the_time_limit(self):
+        listener = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listener.close)
+        finished = Event()
+
+        def trickle():
+            connection, _ = listener.accept()
+            with connection:
+                connection.recv(4096)
+                answer = b"HTTP/1.0 200 OK\r\nX: " + b"x" * 40
+                for byte in answer:
+                    if finished.wait(0.3):
+                        break
+                    try:
+                        connection.sendall(bytes([byte]))
+                    except OSError:
+                        break
+
+        thread = Thread(target=trickle, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(finished.set)
+
+        started = time.monotonic()
+        self.assertIsNone(server.ask_port_holder(listener.getsockname()[1]))
+        self.assertLess(time.monotonic() - started, 4)
+
+    def test_a_redirect_is_not_followed(self):
+        perfect = {"ok": True, "code": "c", "stale": False, "pid": 1, "root": "/r"}
+        handler = type("Perfect", (Holder,), {"answer": perfect})
+        target = serve(self, ThreadingHTTPServer(("127.0.0.1", 0), handler))
+        self.assertEqual(server.ask_port_holder(target.server_port), perfect)
+
+        class Redirecting(Holder):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{target.server_port}/api/server")
+                self.end_headers()
+
+        redirecting = serve(self, ThreadingHTTPServer(("127.0.0.1", 0), Redirecting))
+        self.assertIsNone(server.ask_port_holder(redirecting.server_port))
 
 
 if __name__ == "__main__":

@@ -1,15 +1,14 @@
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlparse
-from urllib.request import ProxyHandler, build_opener
 import hashlib
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
+import time
 from email.utils import formatdate
-from http.client import HTTPException
 from pathlib import Path
 
 from native_file_dialogs import DialogAbandoned, select_image_folder, select_image_or_pdf
@@ -43,6 +42,9 @@ from symbol_library import (
 )
 
 PORT = int(os.environ.get("PORT", "5173"))
+# For the whole question to whatever holds the port, and for all of its answer.
+HOLDER_SECONDS = 2
+HOLDER_BYTES = 64 * 1024
 JSON_LIMIT = 30 * 1024 * 1024
 CROP_LIMIT = 256 * 1024 * 1024
 
@@ -104,7 +106,9 @@ class CodeIdentity:
 
     def __init__(self, files):
         self.files = sorted(files, key=lambda path: path.name)
-        # Before the bytes are read: a change in between shows up as a different stamp.
+        # The identity is what is on disk now. A file that changed between the loading of the
+        # modules and this moment is not noticed. The stamps are taken before the bytes only so
+        # that a change during the reading shows as stale later.
         self.stamps = self.read_stamps()
         self.code = self.read_digest()
 
@@ -309,6 +313,7 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
                     "code": self.server.code,
                     "stale": self.server.is_stale(),
                     "pid": os.getpid(),
+                    "root": str(ROOT),
                 },
             )
             return
@@ -568,9 +573,9 @@ class DrawingAppServer(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"
     daemon_threads = True
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, identity=None, **kwargs):
         super().__init__(*args, **kwargs)
-        self.identity = code_identity()
+        self.identity = identity or code_identity()
 
     @property
     def code(self):
@@ -581,26 +586,51 @@ class DrawingAppServer(ThreadingHTTPServer):
 
 
 def ask_port_holder(port):
-    """What the server on the port says about its code, or None if it does not say it."""
-    # A proxy of the environment would answer for another machine's port.
-    opener = build_opener(ProxyHandler({}))
+    """What the server on the port says about itself, or None if it does not say it.
+
+    A plain socket: the question stays on this port whatever the answer says, and one
+    deadline covers all of it, however slowly the bytes arrive.
+    """
+    deadline = time.monotonic() + HOLDER_SECONDS
+
+    def time_left():
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError
+        return seconds
+
+    received = bytearray()
     try:
-        with opener.open(f"http://127.0.0.1:{port}/api/server", timeout=2) as response:
-            answer = json.loads(response.read(4096))
-    except HTTPError as refusal:
-        # It holds the connection of the refused request.
-        refusal.close()
-        return None
-    except (OSError, ValueError, HTTPException):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as connection:
+            connection.settimeout(time_left())
+            connection.connect(("127.0.0.1", port))
+            connection.settimeout(time_left())
+            request = f"GET /api/server HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+            connection.sendall(request.encode("ascii"))
+            while True:
+                connection.settimeout(time_left())
+                data = connection.recv(4096)
+                if not data:
+                    break
+                received += data
+                if len(received) > HOLDER_BYTES:
+                    return None
+        head, separator, body = bytes(received).partition(b"\r\n\r\n")
+        status = head.split(b"\r\n", 1)[0].split()
+        if not separator or status[:2] not in ([b"HTTP/1.0", b"200"], [b"HTTP/1.1", b"200"]):
+            return None
+        answer = json.loads(body)
+    except (OSError, ValueError, RecursionError):
+        # Every one of these means the same here: it does not say.
         return None
     if not isinstance(answer, dict) or answer.get("ok") is not True:
         return None
-    if not {"code", "stale", "pid"} <= answer.keys():
+    if not {"code", "stale", "pid"} <= answer.keys() or not isinstance(answer.get("root"), str):
         return None
     return answer
 
 
-def leave_taken_port(error):
+def leave_taken_port(error, identity):
     """End a start that did not get the port, saying what holds it."""
     holder = ask_port_holder(PORT)
     if holder is None:
@@ -608,10 +638,17 @@ def leave_taken_port(error):
             f"Port {PORT} is not free ({error.strerror}): an older copy of the drawing app "
             "or another program holds it. Stop it and start the app again."
         )
-    if holder["stale"] or holder["code"] != code_identity().code:
+    if holder["stale"] or holder["code"] != identity.code:
         sys.exit(
             f"An older version of the drawing app (process {holder['pid']}) holds port {PORT}: "
             "the program's files were changed after it was started. Stop it and start the app again."
+        )
+    # The same program in another folder has other pictures and other sets.
+    if Path(holder["root"]).resolve() != ROOT.resolve():
+        sys.exit(
+            f"Another copy of the drawing app (folder {holder['root']}, process {holder['pid']}) "
+            f"holds port {PORT}. Stop it, or start this one on another port: "
+            f"PORT={PORT + 1} ./start-app.sh"
         )
     print(f"The drawing app is already running: http://127.0.0.1:{PORT}", flush=True)
     sys.exit(0)
@@ -619,10 +656,13 @@ def leave_taken_port(error):
 
 def main():
     os.chdir(ROOT)
+    # Read before the port is asked for: a file of the program that cannot be read is an
+    # error of its own, not a taken port.
+    identity = code_identity()
     try:
-        server = DrawingAppServer(("127.0.0.1", PORT), DrawingAppHandler)
+        server = DrawingAppServer(("127.0.0.1", PORT), DrawingAppHandler, identity=identity)
     except OSError as error:
-        leave_taken_port(error)
+        leave_taken_port(error, identity)
     with server:
         # Before anything is served. A set that another server is building right now is safe:
         # its builder holds the lock of its folder.
