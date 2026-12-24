@@ -104,7 +104,10 @@ def list_library_items(folder):
     else:
         # A generated set keeps its pictures in a folder for every font.
         entries = []
-        for font_folder in set_font_folders(folder, study_set).values():
+        for font, font_folder in set_font_folders(folder, study_set).items():
+            if font == ARCHIVE_FOLDER:
+                # The originals kept from crops are never pictures of a set.
+                continue
             try:
                 entries.extend(font_folder.iterdir())
             except OSError as error:
@@ -241,6 +244,12 @@ def hold_archive(folder):
         except FileNotFoundError:
             # Another crop has failed meanwhile and removed the folder it had made.
             continue
+        except BaseException:
+            if is_new:
+                # Not removed if anybody has put something there meanwhile.
+                with suppress(OSError):
+                    archive_dir.rmdir()
+            raise
 
 
 def discard_unfinished_crops(folder, archive_dir):

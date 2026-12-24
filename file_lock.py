@@ -7,6 +7,7 @@ The holder removes the file when it is done.
 
 import errno
 import os
+import sys
 import threading
 import weakref
 from contextlib import suppress
@@ -61,15 +62,26 @@ class HeldLock:
             if fcntl:
                 # Removed while still locked: afterwards it could be the lock of the next holder.
                 self._remove_file()
-                os.close(self._descriptor)
+                self._close()
             else:
                 # Windows removes no open file, so here the next holder's file is safe by itself.
-                if self.proves_death:
-                    msvcrt.locking(self._descriptor, msvcrt.LK_UNLCK, 1)
-                os.close(self._descriptor)
+                self._close()
                 self._remove_file()
         finally:
             self._thread_lock.release()
+
+    def _close(self):
+        # Closing ends the lock whatever it answers. What was done under the lock is done:
+        # a complaint of the disk about the lock file must not be taken for its failure.
+        for release in (self._unlock_on_windows, lambda: os.close(self._descriptor)):
+            try:
+                release()
+            except OSError as error:
+                print(f"The lock file {self._path} was released with an error: {error}", file=sys.stderr)
+
+    def _unlock_on_windows(self):
+        if not fcntl and self.proves_death:
+            msvcrt.locking(self._descriptor, msvcrt.LK_UNLCK, 1)
 
     def _remove_file(self):
         if self.proves_death or self._is_new:
@@ -111,7 +123,8 @@ def _thread_lock(path):
 
 def _open(path):
     """Return the descriptor of the lock file and whether this call has made the file."""
-    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    # Nothing is ever written to it, and a disk that cannot rewrite files in place must not mind.
+    flags = os.O_RDONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
     try:
         return os.open(path, flags | os.O_EXCL, 0o666), True
     except FileExistsError:
