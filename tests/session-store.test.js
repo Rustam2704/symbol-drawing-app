@@ -70,25 +70,101 @@ test("parts that cannot be used are left out and the strokes stay", () => {
   const storage = memoryStorage();
   const store = createSessionStore({ getStorages: () => [storage] });
   const picture = {
-    name: "symbol.png", folder: "images", type: "image", page: 1, scale: "0.4", offsetX: 5, offsetY: -3,
+    name: "symbol.png", folder: "images", type: "image", page: 1, scale: 400, offsetX: 5, offsetY: -3,
     crop: { x: 0, y: 0, width: 10, height: 10 }, fit: { width: 1000, height: 600 }, version: "18f-2a-7",
-    isDrawnOn: false,
   };
   const colours = { penTheme: "current", penColor: "#1f1d1a", recentColors: ["#1f1d1a", "#237c6b", "#b3342d"] };
   store.write({ ...drawing(), ...colours, picture });
-  assert.deepEqual(store.read(), { folder: "images", strokes: RESTORED_STROKES, ...colours, picture });
+  assert.deepEqual(store.read(), { folder: "images", strokes: RESTORED_STROKES, ...colours, picture, grounds: [] });
 
   store.write({
     ...drawing(), folder: 7, penTheme: "toString", penColor: "red", recentColors: ["#1f1d1a"],
-    picture: { ...picture, fit: {}, offsetX: "5", version: 7, isDrawnOn: undefined },
+    picture: { ...picture, fit: {}, offsetX: "5", version: 7, scale: "wide" },
   });
   assert.deepEqual(store.read(), {
     folder: "", strokes: RESTORED_STROKES, penTheme: null, penColor: null, recentColors: null,
-    picture: { ...picture, fit: null, offsetX: 0, version: null, isDrawnOn: true },
+    picture: { ...picture, fit: null, offsetX: 0, version: null, scale: null },
+    grounds: [],
   });
 
   store.write({ ...drawing(), picture: { name: "symbol.png" } });
   assert.equal(store.read().picture, null);
+});
+
+function pictureRecord(name, more = {}) {
+  return {
+    name, folder: "images", type: "image", version: "18f-2a-7", mtime: 1766577600.25, size: 42, page: 1,
+    crop: { x: 0, y: 0, width: 10, height: 10 }, fit: { width: 1000, height: 600 }, scale: 400, offsetX: 5, offsetY: -3,
+    ...more,
+  };
+}
+
+test("every picture that was drawn on is stored with its place and its strokes", () => {
+  const { shared, openTab } = browser();
+  const strokes = addStroke(addStroke(addStroke(), 200), 300);
+  const first = { picture: pictureRecord("a.pdf", { type: "pdf", page: 3 }), strokes: [strokes[0], strokes[2]] };
+  const second = {
+    picture: pictureRecord("b.png", { folder: "", source: "browser", version: null, crop: null }),
+    strokes: [strokes[1]],
+  };
+  openTab().store.write({ folder: "images", strokes, picture: null, grounds: [first, second] });
+
+  const { store, session } = openTab();
+  assert.equal(session.picture, null);
+  assert.deepEqual(session.grounds, [
+    { picture: first.picture, strokes: [session.strokes[0], session.strokes[2]] },
+    { picture: second.picture, strokes: [session.strokes[1]] },
+  ]);
+  // They are the strokes of the drawing themselves, not copies.
+  assert.equal(session.grounds[0].strokes[1], session.strokes[2]);
+
+  // Another place is not another drawing.
+  const { revision } = recordOf(shared);
+  const moved = { ...session.grounds[0], picture: { ...first.picture, offsetX: 70 } };
+  assert.equal(store.write({ folder: "images", strokes: session.strokes, grounds: [moved] }).nextOpening, "kept");
+  assert.equal(recordOf(shared).revision, revision);
+  assert.deepEqual(openTab().session.grounds.map(({ picture }) => picture.offsetX), [70]);
+});
+
+test("a stored place that cannot be used is left out, and a damaged stroke does not shift the others", (t) => {
+  t.mock.method(console, "warn", () => {});
+  const { openTab } = browser();
+  const { tab, store } = openTab();
+  const strokes = addStroke(addStroke(addStroke(), 200), 300);
+  store.write({ folder: "images", strokes });
+  const record = recordOf(tab);
+  record.strokes[0] = null;
+  record.grounds = [
+    null,
+    { ...pictureRecord("lost.png"), drawnBy: [0, 7, "x"] },
+    pictureRecord("nobody.png"),
+    { ...pictureRecord("flat.png", { fit: null }), drawnBy: [1] },
+    { ...pictureRecord("a.png"), drawnBy: [0, 2] },
+  ];
+  const { strokes: packed, ...head } = record;
+  tab.setItem("symbolPracticeSession", JSON.stringify({ ...head, strokes: packed }));
+
+  const { session } = openTab(tab);
+  assert.equal(session.strokes.length, 2);
+  assert.deepEqual(session.grounds, [{ picture: pictureRecord("a.png"), strokes: [session.strokes[1]] }]);
+});
+
+test("in an earlier record the shown picture is the one that was drawn on, unless it tells otherwise", () => {
+  const { mtime, size, ...earlier } = pictureRecord("a.png", { scale: "400" });
+  const read = (picture, strokes = [recordOfStroke(), recordOfStroke()]) => {
+    const { shared, openTab } = browser();
+    shared.setItem("symbolPracticeSession", JSON.stringify({ format: 1, folder: "images", picture, strokes }));
+    return openTab().session;
+  };
+  for (const told of [{ isDrawnOn: true }, {}]) {
+    const session = read({ ...earlier, ...told });
+    assert.deepEqual(session.picture, { ...earlier, scale: 400 });
+    assert.deepEqual(session.grounds, [{ picture: { ...earlier, scale: 400 }, strokes: session.strokes }]);
+  }
+  assert.deepEqual(read({ ...earlier, isDrawnOn: false }).grounds, []);
+  assert.deepEqual(read({ ...earlier, isDrawnOn: false }).picture, { ...earlier, scale: 400 });
+  assert.deepEqual(read(earlier, []).grounds, []);
+  assert.deepEqual(read(null).grounds, []);
 });
 
 // One browser: every tab has its own storage and all of them share one.

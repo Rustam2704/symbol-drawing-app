@@ -122,9 +122,18 @@ function reportError(error) {
   window.alert(getErrorMessage(error));
 }
 
-function showNotice(message = "") {
+// The line has one message at a time, the latest. `reason` names a state that the message tells of.
+let noticeReason = null;
+
+function showNotice(message = "", reason = null) {
+  noticeReason = message ? reason : null;
   appNotice.textContent = message;
   appNotice.hidden = !message;
+}
+
+// To be called when the state is over. A later message of another kind stays.
+function withdrawNotice(reason) {
+  if (noticeReason === reason) showNotice();
 }
 
 const GAUNTLET_FRAME_SIZE = 80;
@@ -168,6 +177,10 @@ function exponentialRangeValue(position, centerValue) {
   return centerValue * (10 ** ((Number(position) / (RANGE_POSITION_MAX / 2)) - 1));
 }
 
+function exponentialRangePosition(value, centerValue) {
+  return Math.round((Math.log10(value / centerValue) + 1) * (RANGE_POSITION_MAX / 2));
+}
+
 const state = {
   // The one pointer (finger, pen or mouse) that draws or moves the page; the others are ignored.
   activePointer: null,
@@ -180,7 +193,6 @@ const state = {
   sourceItem: null,
   // The file that a crop has put in the place of `sourceItem`, until it is on the pad itself.
   replacement: null,
-  crop: null,
   pdfDocument: null,
   pdfPage: 1,
   pdfPageCount: 0,
@@ -219,7 +231,7 @@ const backgroundScaleSlider = createRangeSlider({
   toValue: (position) => exponentialRangeValue(position, 1),
   format: (scale) => `${scale.toFixed(scale < 1 ? 2 : 1)}x`,
   onInput: () => {
-    if (updatePictureLayout()) scheduleBackgroundDraw();
+    if (pictureLayout.setZoom(backgroundScaleSlider.value)) scheduleBackgroundDraw();
   },
 });
 
@@ -246,36 +258,42 @@ function getStorageWarning({ reload, nextOpening }) {
   return "";
 }
 
+// What a record tells of a picture: its file, the page and the place on the pad, where the scale is
+// the position of its slider.
+function makePictureRecord({ item, page, place }) {
+  const { name, folder, type, source, version, mtime, size } = item;
+  const { crop, fit, zoom, offsetX, offsetY } = place;
+  const scale = exponentialRangePosition(zoom, 1);
+  return { name, folder, type, source, version, mtime, size, page, crop, fit, scale, offsetX, offsetY };
+}
+
+function readPictureRecord({ page, crop, fit, scale, offsetX, offsetY, ...item }) {
+  const zoom = scale === null ? backgroundScaleSlider.value : exponentialRangeValue(scale, 1);
+  return { item, page, place: { crop, fit, zoom, offsetX, offsetY } };
+}
+
 // What the user made by hand outlives a reload, another page of the program and a closed tab.
 function saveSession() {
   if (!sessionRestored) return;
   const item = state.sourceItem;
+  // While a deleted drawing flies back together, the pad itself is still empty.
+  const { strokes } = history.current;
   const outcome = sessionStore.write({
-    // While a deleted drawing flies back together, the pad itself is still empty.
-    strokes: history.current.strokes,
+    strokes,
+    grounds: pictureLayout.list(strokes)
+      .map((ground) => ({ picture: makePictureRecord(ground), strokes: ground.strokes })),
     // The theme is a setting of all tabs, but the pens belong to the theme that is on here.
     penTheme: state.themeBase,
     penColor: state.penColor,
     recentColors: state.recentColors,
     folder: folderChoice.remembered,
     picture: item && item.source !== "browser"
-      ? {
-          name: item.name,
-          folder: item.folder,
-          type: item.type,
-          version: item.version,
-          page: state.pdfPage,
-          crop: state.crop,
-          fit: pictureLayout.current.fit,
-          isDrawnOn: pictureLayout.isDrawnOn(history.current.strokes, getShownPicture()),
-          scale: backgroundScaleInput.value,
-          offsetX: pictureLayout.current.offsetX,
-          offsetY: pictureLayout.current.offsetY,
-        }
+      ? makePictureRecord({ item, page: state.pdfPage, place: pictureLayout.current })
       : awaitedPicture,
   });
   const warning = getStorageWarning(outcome);
-  if (warning && warning !== storageWarning) showNotice(warning);
+  if (!warning) withdrawNotice("storage");
+  else if (warning !== storageWarning) showNotice(warning, "storage");
   storageWarning = warning;
 }
 
@@ -356,29 +374,23 @@ function getVisibleArea() {
   };
 }
 
-function getShownPicture() {
-  const { width, height } = state.crop || state.backgroundImage;
-  return { item: state.sourceItem, page: state.pdfPage, width, height };
-}
-
-// `placed` is given with another picture or another area of it. Answers whether the picture lies
-// differently now.
-function updatePictureLayout(placed = null) {
-  if (!state.backgroundImage) return false;
-  return pictureLayout.update({
-    // While a deleted drawing flies back together it is on the pad already.
-    strokes: history.current.strokes,
-    isDrawing: Boolean(state.activeStroke),
-    visibleArea: getVisibleArea(),
-    picture: getShownPicture(),
-    zoom: backgroundScaleSlider.value,
-    placed,
-  });
+// A picture that was drawn on brings its own scale with it.
+function showPictureScale() {
+  const { current } = pictureLayout;
+  if (!current || current.zoom === backgroundScaleSlider.value) return;
+  backgroundScaleSlider.set(exponentialRangePosition(current.zoom, 1));
 }
 
 // For the events that fill or empty the pad or change its window.
 function refitPicture() {
-  if (updatePictureLayout()) drawBackgroundLayer();
+  const isMoved = pictureLayout.follow({
+    // While a deleted drawing flies back together it is on the pad already.
+    strokes: history.current.strokes,
+    isDrawing: Boolean(state.activeStroke),
+    visibleArea: getVisibleArea(),
+  });
+  showPictureScale();
+  if (isMoved) drawBackgroundLayer();
 }
 
 function clearStrokeLayer() {
@@ -488,8 +500,8 @@ function drawBackgroundImage() {
   }
 
   const image = state.backgroundImage;
-  const crop = state.crop || { x: 0, y: 0, width: image.width, height: image.height };
-  const { scale, offsetX, offsetY } = pictureLayout.current;
+  const { crop: area, scale, offsetX, offsetY } = pictureLayout.current;
+  const crop = area || { x: 0, y: 0, width: image.width, height: image.height };
   const width = crop.width * scale;
   const height = crop.height * scale;
   const x = (canvas.width - width) / 2 + offsetX;
@@ -965,7 +977,7 @@ function finishActiveStroke() {
   stroke.complete = true;
   state.activeStroke = null;
   state.lastPoint = null;
-  if (state.backgroundImage) pictureLayout.rememberFit(stroke, getShownPicture());
+  pictureLayout.hold(stroke);
   recordHistory("draw");
   drawStrokeLayer();
 }
@@ -1034,8 +1046,8 @@ function startDrawing(event) {
   drawStrokeLayer();
 }
 
-// The one rule for the pad and the crop dialogs: with the mouse, a drag lasts as long as the left
-// button is down. While another button is held, its release is reported as a move.
+// The one rule for the pad, the crop dialogs and the colour field: with the mouse, a drag lasts as
+// long as the left button is down. While another button is held, its release is reported as a move.
 function isEndOfMouseDrag(event) {
   return event.pointerType === "mouse" && !(event.buttons & 1);
 }
@@ -1153,18 +1165,20 @@ function setFileSource(source) {
   chooseBrowserFilesButton.hidden = !isBrowser;
 }
 
-function applyLoadedBackground(image, item, saved = null) {
+// `place` is where the last session had the picture. Under strokes the layout knows better.
+function applyLoadedBackground(image, item, place = null) {
   awaitedPicture = null;
   state.backgroundImage = image;
   // The replaced file itself may arrive once more, if it was on its way when the crop was saved.
   if (item === state.replacement || !isSameFile(item, state.sourceItem)) state.replacement = null;
   state.sourceItem = item;
-  state.crop = saved?.crop || null;
-  if (saved?.scale) backgroundScaleSlider.set(saved.scale);
-  if (saved?.fit && saved.isDrawnOn && saved.firstStroke) {
-    pictureLayout.rememberFit(saved.firstStroke, getShownPicture(), saved.fit);
-  }
-  updatePictureLayout({ fit: saved?.fit, offsetX: saved?.offsetX || 0, offsetY: saved?.offsetY || 0 });
+  pictureLayout.show({ item, page: state.pdfPage, width: image.width, height: image.height }, {
+    strokes: history.current.strokes,
+    visibleArea: getVisibleArea(),
+    zoom: backgroundScaleSlider.value,
+    stored: place,
+  });
+  showPictureScale();
   state.showBackground = true;
   updateToggleButtons();
   updateCropButtons();
@@ -1177,7 +1191,7 @@ function removePicture() {
   state.backgroundImage = null;
   state.sourceItem = null;
   state.replacement = null;
-  state.crop = null;
+  pictureLayout.clear();
   if (cropDialog.open) cropDialog.close();
   updateCropButtons();
   drawBackgroundLayer();
@@ -1229,7 +1243,7 @@ async function loadLibraryItem(item, { choice = choosePicture(), saved = null } 
       }
       setPdfDocument(pdf.documentProxy, pdf.pageCount, pdf.pageNumber);
       choice.showPages();
-      applyLoadedBackground(pdf.image, item, saved);
+      applyLoadedBackground(pdf.image, item, saved?.place);
       return;
     }
 
@@ -1237,7 +1251,7 @@ async function loadLibraryItem(item, { choice = choosePicture(), saved = null } 
     if (!choice.isCurrent()) return;
     setPdfDocument();
     libraryPanel.closePages();
-    applyLoadedBackground(image, item, saved);
+    applyLoadedBackground(image, item, saved?.place);
   } catch (error) {
     if (!choice.isCurrent()) return;
     if (isSameFile(item, state.replacement)) {
@@ -1297,7 +1311,7 @@ function drawCropPreview() {
 
   const preview = getPreviewRect();
   cropState.previewRect = preview;
-  const currentCrop = cropState.useFullImage ? null : state.crop;
+  const currentCrop = cropState.useFullImage ? null : pictureLayout.current.crop;
   renderAreaCropPreview({
     canvas: cropCanvas,
     context: cropContext,
@@ -1631,12 +1645,15 @@ function updateColorFromField(event) {
 }
 
 colorPickerField.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0) return;
   event.preventDefault();
   colorPickerField.setPointerCapture(event.pointerId);
   updateColorFromField(event);
 });
 colorPickerField.addEventListener("pointermove", (event) => {
-  if (colorPickerField.hasPointerCapture(event.pointerId)) updateColorFromField(event);
+  if (!colorPickerField.hasPointerCapture(event.pointerId)) return;
+  if (isEndOfMouseDrag(event)) colorPickerField.releasePointerCapture(event.pointerId);
+  else updateColorFromField(event);
 });
 
 colorPickerField.tabIndex = 0;
@@ -1745,14 +1762,13 @@ resetCropButton.addEventListener("click", () => {
 applyCropButton.addEventListener("click", () => {
   cropDialog.close();
   if (cropState.frame.current) {
-    state.crop = roundAreaFrame(cropState.frame.current, state.backgroundImage);
-  } else if (cropState.useFullImage && state.crop) {
-    state.crop = null;
+    pictureLayout.setCrop(roundAreaFrame(cropState.frame.current, state.backgroundImage));
+  } else if (cropState.useFullImage && pictureLayout.current.crop) {
+    pictureLayout.setCrop(null);
   } else {
     // The area is the same, so the picture stays where the user has put it.
     return;
   }
-  updatePictureLayout({ offsetX: 0, offsetY: 0 });
   drawBackgroundLayer();
   saveSession();
 });
@@ -1886,6 +1902,8 @@ function restoreDrawing(session) {
     state.strokes = [...state.strokes, stroke];
     history.record("draw", state.strokes);
   }
+  pictureLayout.restore(session.grounds
+    .map(({ picture, strokes }) => ({ ...readPictureRecord(picture), strokes })));
   if (session.recentColors) state.recentColors = session.recentColors;
   if (session.penColor) setPenColor(session.penColor);
   // Another tab may have changed the theme since these pens were stored.
@@ -1915,7 +1933,7 @@ async function openFirstFolder(session) {
 
 // The picture belongs to the drawing, whichever folder the list shows. Its choice dates from the
 // opening of the program, so whatever the user has chosen since then is newer.
-async function restorePicture(saved, firstStroke, choice) {
+async function restorePicture(saved, choice) {
   try {
     if (!saved || state.fileSource !== "local") return;
     const findIn = (items) => items.find((item) => (
@@ -1939,7 +1957,7 @@ async function restorePicture(saved, firstStroke, choice) {
     const isChanged = saved.version && saved.version !== item.version;
     await loadLibraryItem(item, {
       choice,
-      saved: isChanged ? { page: saved.page } : { ...saved, firstStroke },
+      saved: { page: saved.page, place: isChanged ? null : readPictureRecord(saved).place },
     });
   } finally {
     choice.end();
@@ -1962,5 +1980,5 @@ openFirstFolder(session).then((isLinkOpen) => {
   // Whoever followed a link wants to see its folder: the pages of a restored PDF do not take its
   // place. A link that did not open is no choice, and the panel shows what the session had.
   const choice = isLinkOpen ? { ...firstPicture, showPages() {} } : firstPicture;
-  return restorePicture(session?.picture, session?.strokes[0], choice);
+  return restorePicture(session?.picture, choice);
 });

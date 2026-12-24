@@ -46,25 +46,43 @@ const isName = (value) => typeof value === "string" && value !== "";
 const areNumbers = (...values) => values.every(Number.isFinite);
 
 function readPicture(picture) {
-  if (!isName(picture?.name) || !isName(picture.folder) || !["image", "pdf"].includes(picture.type)) return null;
+  // A file that was dropped on the page has no folder.
+  if (!isName(picture?.name) || typeof picture.folder !== "string" || !["image", "pdf"].includes(picture.type)) return null;
+  const { isDrawnOn, drawnBy, ...known } = picture;
   const { crop, fit } = picture;
   return {
-    ...picture,
+    ...known,
     version: isName(picture.version) ? picture.version : null,
     crop: crop && areNumbers(crop.x, crop.y, crop.width, crop.height) && crop.width > 0 && crop.height > 0 ? crop : null,
     fit: fit && areNumbers(fit.width, fit.height) && fit.width > 0 && fit.height > 0 ? fit : null,
-    scale: areNumbers(parseFloat(picture.scale)) ? picture.scale : null,
+    scale: areNumbers(parseFloat(picture.scale)) ? parseFloat(picture.scale) : null,
     offsetX: areNumbers(picture.offsetX) ? picture.offsetX : 0,
     offsetY: areNumbers(picture.offsetY) ? picture.offsetY : 0,
-    // Not told by a record of the time when any drawing held the fit of the picture.
-    isDrawnOn: picture.isDrawnOn !== false,
   };
+}
+
+// The pictures that the strokes were drawn over, each with its place and its strokes. A record has
+// the numbers of the strokes; `strokes` has null for a damaged one.
+function readGrounds(saved, strokes) {
+  return listGrounds(saved).flatMap((ground) => {
+    const picture = readPicture(ground);
+    const own = Array.isArray(ground?.drawnBy) ? ground.drawnBy.map((number) => strokes[number]).filter(Boolean) : [];
+    return picture?.fit && own.length ? [{ picture, strokes: own }] : [];
+  });
+}
+
+// Earlier records have only the shown picture. The oldest of them do not tell whether it was drawn
+// on: in their time any drawing held it.
+function listGrounds({ grounds, picture, strokes }) {
+  if (Array.isArray(grounds)) return grounds;
+  return picture && picture.isDrawnOn !== false ? [{ ...picture, drawnBy: [...strokes.keys()] }] : [];
 }
 
 // A part that cannot be used is left out; the strokes are worth more than the rest.
 function readSession(saved) {
   const { recentColors } = saved;
-  const strokes = saved.strokes.map(unpackStroke).filter(Boolean);
+  const unpacked = saved.strokes.map(unpackStroke);
+  const strokes = unpacked.filter(Boolean);
   if (saved.strokes.length && !strokes.length) throw new Error("No stroke of the drawing can be read.");
   return {
     strokes,
@@ -75,7 +93,17 @@ function readSession(saved) {
       : null,
     folder: isName(saved.folder) ? saved.folder : "",
     picture: readPicture(saved.picture),
+    grounds: readGrounds(saved, unpacked),
   };
+}
+
+// The name "strokes" must not stand in a record before the strokes themselves: STROKES_START.
+function packGrounds(grounds, strokes) {
+  const numbers = new Map(strokes.map((stroke, index) => [stroke, index]));
+  return grounds.map((ground) => ({
+    ...ground.picture,
+    drawnBy: ground.strokes.map((stroke) => numbers.get(stroke)),
+  }));
 }
 
 // Answers null when the record is damaged or has another format.
@@ -213,13 +241,15 @@ export function createSessionStore({
     // "unavailable" (the browser allows no such storage). The next opening can also be
     // "occupied": the shared record has another drawing or cannot be read, and the strokes here
     // have not changed since.
-    write({ strokes, ...rest }) {
+    // `grounds` tells which pictures the strokes were drawn over: a list of { picture, strokes }.
+    write({ strokes, grounds = [], ...others }) {
       const [tab, shared] = storages();
       const packed = packAll(strokes);
       const isChanged = packed !== held.strokes;
       held.strokes = packed;
       if (isChanged || !held.revision) held.revision = createRevision();
       const { revision } = held;
+      const rest = { ...others, grounds: packGrounds(grounds, strokes) };
       const makeRecord = (extra) => (
         `${JSON.stringify({ format: FORMAT, revision, ...extra, ...rest }).slice(0, -1)}${STROKES_START}${packed}]}`
       );

@@ -1,46 +1,39 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createPictureLayout, layOutPicture } from "../modules/picture-layout.js";
+import { createPictureLayout } from "../modules/picture-layout.js";
 
 const UPRIGHT = { width: 600, height: 1000 };
 const LYING = { width: 1000, height: 600 };
+const AREA = { x: 100, y: 200, width: 300, height: 400 };
 
-const makeItem = (name) => ({ name, folder: "/pictures", version: "v1", mtime: 1, size: 10 });
-const makePicture = (name, page = 1) => ({ item: makeItem(name), page, width: 600, height: 800 });
+const makeItem = (name, version = "v1") => ({ name, folder: "/pictures", version, mtime: 1, size: 10 });
+const makePicture = (name, page = 1, version = "v1") => ({
+  item: makeItem(name, version), page, width: 600, height: 800,
+});
 
-function createPad() {
-  const layout = createPictureLayout();
-  const pad = { strokes: [], visibleArea: UPRIGHT, picture: null, zoom: 1 };
-  const change = (changes) => layout.update({ ...Object.assign(pad, changes) });
+// The pad reports its events to the layout the way the program does.
+function createPad({ strokes = [], visibleArea = UPRIGHT, zoom = 1, layout = createPictureLayout() } = {}) {
+  const pad = { strokes, visibleArea };
   return {
     layout,
-    change,
-    finishStroke(stroke = {}) {
-      layout.rememberFit(stroke, pad.picture);
-      return change({ strokes: [...pad.strokes, stroke], isDrawing: false });
+    // The strokes or the window are other ones now.
+    change(changes) {
+      Object.assign(pad, changes);
+      return layout.follow({ ...pad, ...changes });
     },
-    open(picture, placed = {}) {
-      pad.picture = picture;
-      return layout.update({ ...pad, placed: { offsetX: 0, offsetY: 0, ...placed } });
+    finishStroke(stroke = {}) {
+      layout.hold(stroke);
+      pad.strokes = [...pad.strokes, stroke];
+      return layout.follow(pad);
+    },
+    open(picture, stored) {
+      layout.show(picture, { ...pad, zoom: layout.current?.zoom ?? zoom, stored });
     },
   };
 }
 
-test("the fit is that of the strokes or, without any, the visible area", () => {
-  const inputs = {
-    visibleArea: LYING,
-    picture: { width: 600, height: 800 },
-    zoom: 2,
-    former: { scale: 2, offsetX: 40, offsetY: -20 },
-  };
-  assert.deepEqual(layOutPicture({ ...inputs, drawnFit: UPRIGHT }), {
-    fit: UPRIGHT, scale: 2, offsetX: 40, offsetY: -20,
-  });
-  assert.deepEqual(layOutPicture({ ...inputs, drawnFit: null }), {
-    fit: LYING, scale: 1.5, offsetX: 30, offsetY: -15,
-  });
-});
+const placeOf = ({ current: { scale, ...place } }) => place;
 
 test("the picture is fitted anew when the pad becomes empty, and lies as before when the strokes return", () => {
   const { layout, change, finishStroke, open } = createPad();
@@ -48,13 +41,14 @@ test("the picture is fitted anew when the pad becomes empty, and lies as before 
   open(makePicture("a.png"));
   layout.move(40, 80);
   const drawnOn = layout.current;
+  assert.deepEqual(drawnOn, { crop: null, fit: UPRIGHT, zoom: 1, scale: 1, offsetX: 40, offsetY: 80 });
   assert.equal(finishStroke(stroke), false);
 
   assert.equal(change({ visibleArea: LYING }), false, "the window was turned under the strokes");
   assert.deepEqual(layout.current, drawnOn);
 
   assert.equal(change({ strokes: [] }), true, "the strokes were deleted");
-  assert.deepEqual(layout.current, { fit: LYING, scale: 0.75, offsetX: 30, offsetY: 60 });
+  assert.deepEqual(layout.current, { crop: null, fit: LYING, zoom: 1, scale: 0.75, offsetX: 30, offsetY: 60 });
 
   assert.equal(change({ strokes: [stroke] }), true, "the deletion was undone");
   assert.deepEqual(layout.current, drawnOn);
@@ -64,21 +58,84 @@ test("the picture is fitted anew when the pad becomes empty, and lies as before 
   assert.deepEqual(layout.current.fit, LYING, "a new drawing has nothing to do with the deleted one");
 });
 
-test("the same file read again is the same picture for the strokes", () => {
+test("what the user does to a picture that was drawn on is there again when the picture is", () => {
   const { layout, change, finishStroke, open } = createPad();
-  const stroke = {};
-  open(makePicture("a.png"));
-  finishStroke(stroke);
-  change({ strokes: [], visibleArea: LYING });
-  open(makePicture("a.png"));
-  assert.deepEqual(layout.current.fit, LYING);
-  change({ strokes: [stroke] });
-  assert.deepEqual(layout.current.fit, UPRIGHT);
-  open(makePicture("a.png"));
-  assert.deepEqual(layout.current.fit, UPRIGHT);
+  const picture = makePicture("a.pdf", 1);
+  open(picture);
+  layout.setCrop(AREA);
+  layout.move(40, 80);
+  finishStroke();
+  const drawnOn = placeOf(layout);
+  assert.deepEqual(drawnOn, { crop: AREA, fit: UPRIGHT, zoom: 1, offsetX: 40, offsetY: 80 });
+
+  for (const other of [picture, makePicture("a.pdf", 2), makePicture("b.png")]) {
+    open(other);
+    if (other !== picture) {
+      assert.deepEqual(placeOf(layout), { crop: null, fit: UPRIGHT, zoom: 1, offsetX: 0, offsetY: 0 });
+    }
+    open(makePicture("a.pdf", 1));
+    assert.deepEqual(placeOf(layout), drawnOn);
+  }
+
+  assert.equal(layout.move(1, 2), true);
+  assert.equal(layout.setZoom(2), true);
+  const changed = placeOf(layout);
+  assert.deepEqual(changed, { ...drawnOn, zoom: 2, offsetX: 82, offsetY: 164 });
+  open(makePicture("b.png"));
+  layout.setZoom(0.5);
+  change({ visibleArea: LYING });
+  open(picture);
+  assert.deepEqual(placeOf(layout), changed);
+
+  assert.equal(layout.setCrop(null), true);
+  open(makePicture("b.png"));
+  open(picture);
+  assert.deepEqual(placeOf(layout), { crop: null, fit: UPRIGHT, zoom: 2, offsetX: 0, offsetY: 0 });
 });
 
-test("another file or page under the strokes follows the window, the former one gets its fit back", () => {
+test("a picture that was not drawn on is put back in the middle when it is opened again", () => {
+  const { layout, change, open } = createPad();
+  const middle = { crop: null, fit: UPRIGHT, zoom: 2, offsetX: 0, offsetY: 0 };
+  open(makePicture("a.png"));
+  layout.setZoom(2);
+  // On an empty pad, and with strokes that belong to no picture.
+  for (const strokes of [[], [{}]]) {
+    change({ strokes });
+    layout.setCrop(AREA);
+    layout.move(40, 80);
+    open(makePicture("a.png"));
+    assert.deepEqual(placeOf(layout), middle);
+    assert.deepEqual(layout.list(strokes), []);
+  }
+});
+
+test("the memory goes with the strokes and returns with them, whatever was done meanwhile", () => {
+  const { layout, change, finishStroke, open } = createPad();
+  const [first, second] = [{}, {}];
+  open(makePicture("a.png"));
+  layout.setCrop(AREA);
+  finishStroke(first);
+  layout.move(40, 80);
+  finishStroke(second);
+  const drawnOn = placeOf(layout);
+
+  change({ strokes: [] });
+  open(makePicture("a.png"));
+  assert.deepEqual(placeOf(layout), { crop: null, fit: UPRIGHT, zoom: 1, offsetX: 0, offsetY: 0 });
+  layout.setZoom(2);
+  layout.move(-7, 0);
+
+  assert.equal(change({ strokes: [first, second] }), true, "the deletion was undone");
+  assert.deepEqual(placeOf(layout), drawnOn);
+  change({ strokes: [first] });
+  assert.deepEqual(placeOf(layout), drawnOn, "one of the strokes over the picture is enough");
+  change({ strokes: [] });
+  layout.move(5, 5);
+  open(makePicture("a.png"));
+  assert.equal(layout.current.offsetX, 0, "undone down to nothing");
+});
+
+test("another file or page under the strokes follows the window", () => {
   const { layout, change, finishStroke, open } = createPad();
   open(makePicture("a.pdf", 1));
   finishStroke();
@@ -95,7 +152,7 @@ test("another file or page under the strokes follows the window, the former one 
   assert.deepEqual(layout.current.fit, UPRIGHT);
 });
 
-test("every picture that was drawn on keeps its own fit as long as its strokes are on the pad", () => {
+test("every picture that was drawn on keeps its own place as long as its strokes are on the pad", () => {
   const { layout, change, finishStroke, open } = createPad();
   const [onFirst, onSecond] = [{}, {}];
   const [first, second] = [makePicture("a.png"), makePicture("b.png")];
@@ -110,11 +167,14 @@ test("every picture that was drawn on keeps its own fit as long as its strokes a
   assert.deepEqual(layout.current.fit, UPRIGHT);
   open(second);
   assert.deepEqual(layout.current.fit, LYING);
-  assert.equal(layout.isDrawnOn([onFirst, onSecond], second), true);
+  assert.deepEqual(
+    layout.list([onFirst, onSecond]).map(({ item, strokes }) => [item.name, strokes]),
+    [["a.png", [onFirst]], ["b.png", [onSecond]]],
+  );
 
   change({ strokes: [onFirst] });
   assert.deepEqual(layout.current.fit, UPRIGHT);
-  assert.equal(layout.isDrawnOn([onFirst], second), false);
+  assert.deepEqual(layout.list([onFirst]).map(({ item }) => item.name), ["a.png"]);
 });
 
 test("a stroke begun before the pad has followed the window belongs to the fit that is shown", () => {
@@ -129,24 +189,81 @@ test("a stroke begun before the pad has followed the window belongs to the fit t
   assert.deepEqual(layout.current.fit, LYING);
 });
 
-test("a stored picture returns under its strokes, and on an empty pad to the same place of the present window", () => {
-  const stored = { fit: UPRIGHT, offsetX: 40, offsetY: 80 };
-  const withStrokes = createPad();
-  const stroke = {};
-  const picture = makePicture("a.png");
-  withStrokes.layout.rememberFit(stroke, picture, UPRIGHT);
-  withStrokes.change({ strokes: [stroke], picture, visibleArea: LYING, placed: stored });
-  assert.deepEqual(withStrokes.layout.current, { ...stored, scale: 1 });
+test("on an empty pad a stored picture returns to the same place of the present window", () => {
+  const { layout, open } = createPad({ visibleArea: LYING, zoom: 3 });
+  open(makePicture("a.png"), { crop: AREA, fit: UPRIGHT, zoom: 1, offsetX: 40, offsetY: 80 });
+  assert.deepEqual(layout.current, { crop: AREA, fit: LYING, zoom: 1, scale: 1.5, offsetX: 30, offsetY: 60 });
+});
 
-  const empty = createPad();
-  empty.change({ picture, visibleArea: LYING, placed: stored });
-  assert.deepEqual(empty.layout.current, { fit: LYING, scale: 0.75, offsetX: 30, offsetY: 60 });
+test("a restored drawing has the places of all its pictures, but not of a file that was changed", () => {
+  const before = createPad();
+  const strokes = [{}, {}, {}];
+  for (const [index, name] of ["a.png", "b.png", "a.png"].entries()) {
+    before.open(makePicture(name));
+    before.layout.setCrop(AREA);
+    before.layout.move(10 * (index + 1), 0);
+    before.finishStroke(strokes[index]);
+  }
+  const grounds = before.layout.list(strokes);
+  assert.deepEqual(grounds.map(({ place }) => place.offsetX), [30, 20]);
+
+  const { layout, change, open } = createPad({ strokes, visibleArea: LYING });
+  layout.restore(grounds);
+  open(makePicture("b.png"), { crop: null, fit: LYING, zoom: 1, offsetX: 1, offsetY: 1 });
+  assert.deepEqual(placeOf(layout), grounds[1].place);
+  open(makePicture("a.png", 1, "v2"));
+  assert.deepEqual(placeOf(layout), { crop: null, fit: LYING, zoom: 1, offsetX: 0, offsetY: 0 });
+  open(makePicture("a.png"));
+  assert.deepEqual(placeOf(layout), grounds[0].place);
+  change({ strokes: [strokes[0]] });
+  assert.deepEqual(layout.list([strokes[0]]).length, 1);
+});
+
+test("an earlier record that tells less of the file belongs to the file it names", () => {
+  const place = { crop: AREA, fit: UPRIGHT, zoom: 1, offsetX: 40, offsetY: 80 };
+  const open = (version, picture) => {
+    const strokes = [{}];
+    const pad = createPad({ strokes });
+    pad.layout.restore([{ item: { name: "a.png", folder: "/pictures", version }, page: 1, place, strokes }]);
+    pad.open(picture);
+    return pad;
+  };
+  assert.deepEqual(placeOf(open("v1", makePicture("a.png")).layout), place);
+  assert.equal(open("v2", makePicture("a.png")).layout.current.offsetX, 0);
+  assert.equal(open(null, makePicture("b.png")).layout.current.offsetX, 0);
+
+  const unversioned = open(null, makePicture("a.png"));
+  assert.deepEqual(placeOf(unversioned.layout), place);
+  // From here on the file is known.
+  unversioned.open(makePicture("a.png", 1, "v2"));
+  assert.equal(unversioned.layout.current.offsetX, 0);
 });
 
 test("the moved picture keeps its middle when its size changes", () => {
-  const { layout, change, open } = createPad();
+  const { layout, open } = createPad();
   open(makePicture("a.png"));
   layout.move(10, -30);
-  assert.equal(change({ zoom: 2 }), true);
-  assert.deepEqual(layout.current, { fit: UPRIGHT, scale: 2, offsetX: 20, offsetY: -60 });
+  assert.equal(layout.setZoom(2), true);
+  assert.deepEqual(layout.current, { crop: null, fit: UPRIGHT, zoom: 2, scale: 2, offsetX: 20, offsetY: -60 });
+  assert.equal(layout.setZoom(2), false);
+});
+
+test("a pad without a picture has no place, and a stroke there belongs to none", () => {
+  const { layout, change, finishStroke, open } = createPad();
+  const [without, over] = [{}, {}];
+  const isUntouched = () => {
+    assert.equal(layout.current, null);
+    assert.equal(change({ visibleArea: LYING }), false);
+    assert.equal(layout.move(1, 1), false);
+    assert.equal(layout.setZoom(3), false);
+  };
+  isUntouched();
+  finishStroke(without);
+  assert.deepEqual(layout.list([without]), []);
+
+  open(makePicture("a.png"));
+  finishStroke(over);
+  layout.clear();
+  isUntouched();
+  assert.equal(layout.list([without, over])[0].place.offsetX, 0);
 });
