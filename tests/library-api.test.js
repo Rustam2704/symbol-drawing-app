@@ -89,3 +89,21 @@ test("file contents are read, and a missing file is an error", async () => {
   assert.equal(await apiAnswering(response({ buffer })).readBuffer("/a.svg"), buffer);
   await assert.rejects(apiAnswering(response({ ok: false, status: 404 })).readBuffer("/a.pdf"), /File loading failed \(404\)/);
 });
+
+test("a file is asked for in a way that no link and no form can copy", async () => {
+  const calls = [];
+  const api = createLibraryApi({
+    createUrl: () => assert.fail("the request has no parameters in its address"),
+    fetchImpl: async (...args) => {
+      calls.push(args);
+      return response({ json: { ok: true, item: null, folder: "" } });
+    },
+  });
+  assert.deepEqual(await api.selectFile({ dir: "images", x: 10, y: 20, more: "ignored" }), { ok: true, item: null, folder: "" });
+  assert.deepEqual(calls, [["/api/select-file", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ dir: "images", x: 10, y: 20 }),
+  }]]);
+});
+

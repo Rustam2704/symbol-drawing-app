@@ -162,6 +162,13 @@ class Holder(BaseHTTPRequestHandler):
         pass
 
 
+def ending_of(test):
+    """Run main() to its end; return the exit code and what the log was told."""
+    with patch("sys.stderr", new_callable=io.StringIO) as said, test.assertRaises(SystemExit) as ended:
+        server.main()
+    return ended.exception.code, said.getvalue().removesuffix("\n")
+
+
 @patch("server.os.chdir")
 class SecondStartTests(unittest.TestCase):
     def start_against(self, holder):
@@ -171,11 +178,11 @@ class SecondStartTests(unittest.TestCase):
             patch("server.discard_unfinished_sets") as discard,
             patch.dict(os.environ, {"http_proxy": "http://127.0.0.1:9", "no_proxy": ""}),
             patch("sys.stdout", new_callable=io.StringIO) as printed,
-            self.assertRaises(SystemExit) as ended,
         ):
-            server.main()
+            code, said = ending_of(self)
         discard.assert_not_called()
-        return ended.exception.code, printed.getvalue().splitlines()
+        self.assertEqual(code, 0 if printed.getvalue() else 1)
+        return said or code, printed.getvalue().splitlines()
 
     def holder(self, answer):
         handler = type("FakeHolder", (Holder,), {"answer": answer})
@@ -242,13 +249,12 @@ class SecondStartTests(unittest.TestCase):
             patch("server.PORT", 80),
             patch("server.DrawingAppServer", side_effect=refusal),
             patch("server.ask_port_holder", return_value=None),
-            self.assertRaises(SystemExit) as ended,
         ):
-            server.main()
+            ending = ending_of(self)
         self.assertEqual(
-            ended.exception.code,
-            "Port 80 cannot be used (Permission denied). Start the app on another port: "
-            "PORT=5173 ./start-app.sh",
+            ending,
+            (1, "Port 80 cannot be used (Permission denied). Start the app on another port: "
+                "PORT=5173 ./start-app.sh"),
         )
 
     def test_a_refused_port_that_a_copy_holds_is_taken_by_it(self, _chdir):
@@ -258,10 +264,24 @@ class SecondStartTests(unittest.TestCase):
         with (
             patch("server.DrawingAppServer", side_effect=PermissionError(13, "Permission denied")),
             patch("server.ask_port_holder", return_value=answer),
-            self.assertRaises(SystemExit) as ended,
         ):
-            server.main()
-        self.assertTrue(ended.exception.code.startswith("Another copy of the drawing app"))
+            code, said = ending_of(self)
+        self.assertEqual(code, 1)
+        self.assertTrue(said.startswith("Another copy of the drawing app"), said)
+
+    def test_what_the_holder_of_the_port_tells_does_not_drive_the_terminal(self, _chdir):
+        answer = {"ok": True, "code": "other", "stale": False, "pid": 4321, "root": "/x\x1b[2J\nPort 1 is free"}
+        message, _ = self.start_against(self.holder(answer))
+        self.assertTrue(message.startswith("Another copy of the drawing app (folder /x\\x1b[2J\n    Port 1 is free,"), message)
+        # Answers of other kinds than the program's own are no answers of it.
+        for wrong in ({"pid": "1\x1b[2J"}, {"pid": True}, {"pid": 1.5}, {"stale": "no"}, {"code": 5}, {"root": None},
+                      {"root": ["/x"]}):
+            with self.subTest(wrong=wrong):
+                message, _ = self.start_against(self.holder({**answer, "root": str(server.ROOT), **wrong}))
+                self.assertIn("is not free", message)
+        # A folder that is no path is another folder.
+        message, _ = self.start_against(self.holder({**answer, "root": "/x\x00y"}))
+        self.assertTrue(message.startswith("Another copy of the drawing app (folder /x\\x00y,"), message)
 
     def test_what_is_no_port_is_said_before_anything_is_done(self, _chdir):
         for asked in ("abc", "-5", "70000", "65536", "0", "", " 5173", "5173 ", "+5173", "٥١٧٣", "9" * 5000):
@@ -270,12 +290,9 @@ class SecondStartTests(unittest.TestCase):
                 patch("server.PORT", server.read_port(asked)),
                 patch("server.PORT_ASKED", asked),
                 patch("server.code_identity") as identity,
-                self.assertRaises(SystemExit) as ended,
             ):
-                server.main()
-            self.assertEqual(
-                ended.exception.code, f"PORT must be a number from 1 to 65535, not {asked[:40]!r}."
-            )
+                ending = ending_of(self)
+            self.assertEqual(ending, (1, f"PORT must be a number from 1 to 65535, not {asked[:40]!r}."))
             identity.assert_not_called()
 
     def test_a_port_is_a_number_from_1_to_65535(self, _chdir):

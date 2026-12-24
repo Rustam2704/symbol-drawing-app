@@ -36,7 +36,7 @@ async function setFontFolders(getManifest) {
   }
   const isSet = isObject(manifest)
     && areTexts(manifest.characters)
-    && areTexts(manifest.fonts ?? [])
+    && (!("fonts" in manifest) || areTexts(manifest.fonts))
     && isObject(manifest.files)
     && Object.entries(manifest.files).every(([name, entries]) => isPlainName(name) && areEntries(entries));
   return isSet ? Object.keys(manifest.files).filter((name) => name !== ARCHIVE_FOLDER) : null;

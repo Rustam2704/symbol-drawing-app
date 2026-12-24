@@ -1,5 +1,6 @@
 import base64
 import errno
+import io
 import json
 import os
 import stat
@@ -1519,8 +1520,9 @@ class ServerStartTests(unittest.TestCase):
             create.side_effect = OSError(98, "Address already in use")
             # What holds the port is asked over the network: never the real port from a test.
             with patch("server.ask_port_holder", return_value=None) as ask:
-                with self.assertRaisesRegex(SystemExit, "is not free"):
+                with patch("sys.stderr", new_callable=io.StringIO) as said, self.assertRaises(SystemExit):
                     server.main()
+                self.assertIn("is not free", said.getvalue())
             ask.assert_called_once_with(server.PORT)
             self.assertIsInstance(create.call_args.kwargs["identity"], server.CodeIdentity)
             self.assertEqual(calls.mock_calls, [])

@@ -325,7 +325,7 @@ test("a foreign manifest does not turn a folder into a set", async () => {
   const foreign = [
     '{"name": "extension"}', '{"characters": [], "files": ["a"]}', "not JSON", "null",
     '{"characters": [1], "files": {}}', '{"characters": [], "fonts": "x", "files": {}}',
-    '{"characters": [], "fonts": [[]], "files": {}}', '{"characters": [], "files": {"node_modules": [1]}}',
+    '{"characters": [], "fonts": [[]], "files": {}}', '{"characters": [], "fonts": null, "files": {}}', '{"characters": [], "files": {"node_modules": [1]}}',
     '{"characters": [], "files": {"node_modules": [{"character": "人"}]}}',
     '{"characters": [], "files": {"node_modules": [{"character": "人", "name": 1}]}}',
   ];

@@ -687,9 +687,28 @@ def ask_port_holder(port):
         return None
     if not isinstance(answer, dict) or answer.get("ok") is not True:
         return None
-    if not {"code", "stale", "pid"} <= answer.keys() or not isinstance(answer.get("root"), str):
+    # Of the kinds that the program itself answers with: what is told of them is shown to the user.
+    kinds = {"code": str, "stale": bool, "pid": int, "root": str}
+    if any(type(answer.get(name)) is not kind for name, kind in kinds.items()):
         return None
     return answer
+
+
+def leave(message):
+    """End a start that cannot go on, telling the log why."""
+    # Through the log like everything else: the message may name a folder, and the answer of
+    # whatever holds the port is not the program's own text.
+    say(message)
+    sys.exit(1)
+
+
+def is_this_program(root):
+    """Whether a server that names this folder as its own is a copy of the program in this folder."""
+    try:
+        return Path(root).resolve() == ROOT.resolve()
+    except (OSError, ValueError, RuntimeError):
+        # No path at all, or one that leads nowhere.
+        return False
 
 
 def leave_taken_port(error, identity):
@@ -697,25 +716,25 @@ def leave_taken_port(error, identity):
     holder = ask_port_holder(PORT)
     if holder is None and error.errno != errno.EADDRINUSE:
         # Not taken, as far as anyone can tell: forbidden (a port below 1024) or no such address.
-        sys.exit(
+        leave(
             f"Port {PORT} cannot be used ({error.strerror}). Start the app on another port: "
             f"PORT={another_port(PORT)} ./start-app.sh"
         )
     if holder is None:
-        sys.exit(
+        leave(
             f"Port {PORT} is not free ({error.strerror}): an older copy of the drawing app "
             "or another program holds it. Stop it and start the app again."
         )
     # First of all: the program in another folder has other pictures and other sets, and its
     # code is its own business.
-    if Path(holder["root"]).resolve() != ROOT.resolve():
-        sys.exit(
+    if not is_this_program(holder["root"]):
+        leave(
             f"Another copy of the drawing app (folder {holder['root']}, process {holder['pid']}) "
             f"holds port {PORT}. Stop it, or start this one on another port: "
             f"PORT={another_port(PORT)} ./start-app.sh"
         )
     if holder["stale"] or holder["code"] != identity.code:
-        sys.exit(
+        leave(
             f"An older version of the drawing app (process {holder['pid']}) holds port {PORT}: "
             "the program's files were changed after it was started. Stop it and start the app again."
         )
@@ -725,7 +744,7 @@ def leave_taken_port(error, identity):
 
 def main():
     if not 0 < PORT <= LAST_PORT:
-        sys.exit(f"PORT must be a number from 1 to {LAST_PORT}, not {PORT_ASKED[:40]!r}.")
+        leave(f"PORT must be a number from 1 to {LAST_PORT}, not {PORT_ASKED[:40]!r}.")
     os.chdir(ROOT)
     # Read before the port is asked for: a file of the program that cannot be read is an
     # error of its own, not a taken port.
