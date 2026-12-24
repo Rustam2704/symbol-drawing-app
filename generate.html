@@ -36,6 +36,7 @@
             <div class="button-row" style="margin-top: 14px">
               <button class="primary-button" id="recognizeButton" type="button">Recognize Chinese text</button>
             </div>
+            <p class="error-text" id="recognizeMessage" role="alert" hidden></p>
           </section>
 
           <section class="card">
@@ -58,7 +59,7 @@
             <div class="button-row">
               <button class="primary-button" id="generateButton" type="button">Create study folder</button>
             </div>
-            <p class="error-text" id="errorText" role="alert" hidden></p>
+            <p class="error-text" id="generateMessage" role="alert" hidden></p>
           </section>
         </div>
 
@@ -74,10 +75,12 @@
               <a class="rail-link" id="openLearnLink" href="/learn">Open in Learn</a>
             </div>
           </div>
+          <p class="error-text" id="resultNotes" role="status" hidden></p>
+          <p class="error-text" id="openFolderMessage" role="alert" hidden></p>
           <div class="symbol-gallery" id="symbolGallery"></div>
         </section>
       </section>
     </main>
-    <script type="module" src="/generate.js?v=3"></script>
+    <script type="module" src="/generate.js?v=4"></script>
   </body>
 </html>

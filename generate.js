@@ -13,7 +13,6 @@ const recognizedText = document.querySelector("#recognizedText");
 const recognizedSummary = document.querySelector("#recognizedSummary");
 const generateButton = document.querySelector("#generateButton");
 const statusPill = document.querySelector("#statusPill");
-const errorText = document.querySelector("#errorText");
 const resultPanel = document.querySelector("#resultPanel");
 const resultPath = document.querySelector("#resultPath");
 const symbolGallery = document.querySelector("#symbolGallery");
@@ -43,15 +42,27 @@ function setStatus(message) {
   statusPill.textContent = message;
 }
 
-function showError(error) {
-  errorText.textContent = error instanceof Error ? error.message : String(error);
-  errorText.hidden = false;
+// Every action tells its trouble in a place of its own, beside what the user looks at then: a
+// reading and the making of a set may run at the same time, and the page scrolls to a new set.
+function messageLine(selector) {
+  const line = document.querySelector(selector);
+  return {
+    say(error) {
+      line.textContent = error instanceof Error ? error.message : String(error);
+      line.hidden = false;
+    },
+    clear() {
+      line.hidden = true;
+      line.textContent = "";
+    },
+  };
 }
 
-function clearError() {
-  errorText.hidden = true;
-  errorText.textContent = "";
-}
+const recognizeMessage = messageLine("#recognizeMessage");
+const generateMessage = messageLine("#generateMessage");
+// What the made set lacks, and what its button could not do: both belong to the result.
+const resultNotes = messageLine("#resultNotes");
+const openFolderMessage = messageLine("#openFolderMessage");
 
 async function postJson(url, body) {
   let response;
@@ -83,7 +94,7 @@ photoInput.addEventListener("change", () => {
   photoPreview.src = previewUrl;
   photoPreview.hidden = false;
   photoPlaceholder.hidden = true;
-  clearError();
+  recognizeMessage.clear();
   setStatus("Фото выбрано");
 });
 
@@ -114,25 +125,50 @@ async function getPaddleOcr() {
   return paddleOcr;
 }
 
-async function enhancedImage(file) {
-  const bitmap = await createImageBitmap(file);
-  // Small print is enlarged; a photo from a phone is large already and would not fit in memory.
-  const minimumWidth = 1600;
-  const maximumSide = 4000;
-  const scale = Math.min(
-    Math.max(2, minimumWidth / bitmap.width),
-    maximumSide / Math.max(bitmap.width, bitmap.height),
-  );
+// A picture that does not fit into the reader's memory may leave it without memory for any other
+// one. So a reader whose reading failed is closed, and the next reading starts a new one.
+function discardPaddleOcr(ocr) {
+  if (paddleOcr === ocr) paddleOcr = null;
+  ocr.dispose().catch(() => {});
+}
+
+// The reader drops transparency: dark text on a transparent ground (a picture saved from notes or
+// from an editor) would be black on black for it. So it gets every picture drawn on white.
+function drawOnWhite(bitmap, width, height, filter = "none") {
   const canvas = document.createElement("canvas");
-  canvas.width = Math.round(bitmap.width * scale);
-  canvas.height = Math.round(bitmap.height * scale);
+  canvas.width = width;
+  canvas.height = height;
   const context = canvas.getContext("2d", { willReadFrequently: true });
-  context.filter = "grayscale(1) contrast(1.65) brightness(1.08)";
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, width, height);
+  context.filter = filter;
   context.imageSmoothingEnabled = true;
   context.imageSmoothingQuality = "high";
-  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  bitmap.close();
+  context.drawImage(bitmap, 0, 0, width, height);
   return canvas;
+}
+
+// The picture as it is and an enhanced one: the better reading of the two is taken.
+async function readingsOf(file) {
+  const bitmap = await createImageBitmap(file);
+  try {
+    // Small print is enlarged; a photo from a phone is large already and would not fit in memory.
+    const minimumWidth = 1600;
+    const maximumSide = 4000;
+    const scale = Math.min(
+      Math.max(2, minimumWidth / bitmap.width),
+      maximumSide / Math.max(bitmap.width, bitmap.height),
+    );
+    return [
+      drawOnWhite(bitmap, bitmap.width, bitmap.height),
+      drawOnWhite(
+        bitmap, Math.round(bitmap.width * scale), Math.round(bitmap.height * scale),
+        "grayscale(1) contrast(1.65) brightness(1.08)",
+      ),
+    ];
+  } finally {
+    bitmap.close();
+  }
 }
 
 function resultText(result) {
@@ -154,32 +190,38 @@ function resultQuality(result) {
 recognizeButton.addEventListener("click", async () => {
   const file = photoInput.files?.[0];
   if (!file) {
-    showError("Сначала выберите фотографию.");
+    recognizeMessage.say("Сначала выберите фотографию.");
     return;
   }
-  clearError();
+  recognizeMessage.clear();
   recognizeButton.disabled = true;
   try {
     const ocr = await getPaddleOcr();
     setStatus("Распознавание…");
-    const enhanced = await enhancedImage(file);
-    const results = await ocr.predict([file, enhanced], {
-      textDetLimitSideLen: 1600,
-      textDetLimitType: "max",
-      textRecScoreThresh: 0.2,
-    });
+    const readings = await readingsOf(file);
+    let results;
+    try {
+      results = await ocr.predict(readings, {
+        textDetLimitSideLen: 1600,
+        textDetLimitType: "max",
+        textRecScoreThresh: 0.2,
+      });
+    } catch (error) {
+      discardPaddleOcr(ocr);
+      throw error;
+    }
     const result = results.reduce((best, candidate) =>
       resultQuality(candidate) > resultQuality(best) ? candidate : best
     );
     if (photoInput.files?.[0] !== file) {
       setStatus("Фото сменилось");
-      showError("Пока шло распознавание, вы выбрали другую фотографию. Нажмите Recognize ещё раз.");
+      recognizeMessage.say("Пока шло распознавание, вы выбрали другую фотографию. Нажмите Recognize ещё раз.");
       return;
     }
     const text = resultText(result);
     if (!chineseCharacters(text).length) {
       setStatus("Иероглифы не найдены");
-      showError("На фотографии не найдены китайские иероглифы. Текст в поле не изменён.");
+      recognizeMessage.say("На фотографии не найдены китайские иероглифы. Текст в поле не изменён.");
       return;
     }
     const isEdited = recognizedText.value.trim() && recognizedText.value !== lastRecognizedText;
@@ -192,7 +234,7 @@ recognizeButton.addEventListener("click", async () => {
     updateSummary();
     setStatus(`Найдено: ${chineseCharacters(text).length}`);
   } catch (error) {
-    showError(error);
+    recognizeMessage.say(error);
     setStatus("Ошибка OCR");
   } finally {
     recognizeButton.disabled = false;
@@ -219,7 +261,9 @@ function renderItems(items) {
 }
 
 generateButton.addEventListener("click", async () => {
-  clearError();
+  generateMessage.clear();
+  resultNotes.clear();
+  openFolderMessage.clear();
   const fonts = Array.from(document.querySelectorAll('input[name="font"]:checked'), (input) => input.value);
   generateButton.disabled = true;
   // The former set must not look like the result of this attempt.
@@ -241,7 +285,8 @@ generateButton.addEventListener("click", async () => {
     renderItems(payload.items);
     resultPanel.hidden = false;
     resultPanel.scrollIntoView({ behavior: "smooth", block: "start" });
-    setStatus(`${payload.manifest.characters.length} символов`);
+    // Those that have a picture: the manifest also lists the others, which the notes name.
+    setStatus(`${(payload.set ?? payload.manifest).characters.length} символов`);
     const missing = Object.entries(payload.manifest.missing).filter(([, characters]) => characters.length);
     const notes = [];
     if (missing.length) {
@@ -251,9 +296,9 @@ generateButton.addEventListener("click", async () => {
     // A server that was started before this page was updated does not report them yet.
     const dropped = payload.manifest.dropped || [];
     if (dropped.length) notes.push(`Эти знаки не поддерживаются и в набор не вошли: ${dropped.join(" ")}.`);
-    if (notes.length) showError(notes.join(" "));
+    if (notes.length) resultNotes.say(notes.join(" "));
   } catch (error) {
-    showError(error);
+    generateMessage.say(error);
     setStatus("Ошибка генерации");
   } finally {
     generateButton.disabled = false;
@@ -262,11 +307,11 @@ generateButton.addEventListener("click", async () => {
 
 openFolderButton.addEventListener("click", async () => {
   if (!generatedFolder) return;
-  clearError();
+  openFolderMessage.clear();
   try {
     await postJson("/api/open-study-folder", { folder: generatedFolder });
   } catch (error) {
-    showError(error);
+    openFolderMessage.say(error);
   }
 });
 
