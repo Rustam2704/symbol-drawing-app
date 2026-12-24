@@ -51,6 +51,12 @@ const isRandomName = (value) => typeof value === "string" && /^[0-9a-z]{1,7}(-[0
 const isVersion = (value) => isRandomName(value?.page) && Number.isSafeInteger(value.sequence) && value.sequence > 0;
 const nameVersion = ({ page, sequence }) => ({ page, sequence });
 
+// The position of the slider, null when there is none. A record may have it as text.
+function readScale(value) {
+  const scale = parseFloat(value);
+  return Number.isFinite(scale) ? scale : null;
+}
+
 function readPicture(picture) {
   // A file that was dropped on the page has no folder.
   if (!isName(picture?.name) || typeof picture.folder !== "string" || !["image", "pdf"].includes(picture.type)) return null;
@@ -61,7 +67,7 @@ function readPicture(picture) {
     version: isName(picture.version) ? picture.version : null,
     crop: crop && areNumbers(crop.x, crop.y, crop.width, crop.height) && crop.width > 0 && crop.height > 0 ? crop : null,
     fit: fit && areNumbers(fit.width, fit.height) && fit.width > 0 && fit.height > 0 ? fit : null,
-    scale: areNumbers(parseFloat(picture.scale)) ? parseFloat(picture.scale) : null,
+    scale: readScale(picture.scale),
     offsetX: areNumbers(picture.offsetX) ? picture.offsetX : 0,
     offsetY: areNumbers(picture.offsetY) ? picture.offsetY : 0,
   };
@@ -152,12 +158,19 @@ function readDrawer(text, revision) {
 
 // What a record tells besides its lineage and its rights: the strokes are named by their revision.
 // The order is always the same and a field without a value is left out, so that the same content is
-// the same text, whether a value was null or missing.
+// the same text, whether a value was null or missing and in whichever shape a scale was given.
 function describe({ penTheme, penColor, recentColors, folder, picture, grounds }, revision) {
-  return JSON.stringify(
-    { format: FORMAT, revision, penTheme, penColor, recentColors, folder, picture, grounds },
-    (key, value) => value ?? undefined,
-  );
+  const scale = readScale(picture?.scale);
+  const described = {
+    format: FORMAT, revision, penTheme, penColor, recentColors, folder,
+    // Always text: earlier versions of the program, which know only this picture, take the number 0
+    // (the smallest scale) for "no scale".
+    picture: picture && { ...picture, scale: scale === null ? null : String(scale) },
+    grounds: Array.isArray(grounds)
+      ? grounds.map((ground) => ({ ...ground, scale: readScale(ground?.scale) }))
+      : grounds,
+  };
+  return JSON.stringify(described, (key, value) => value ?? undefined);
 }
 
 // What a stored record is known by: its revision or, when it is damaged or has none, a number made
@@ -194,7 +207,7 @@ export function createSessionStore({
   // The whole record of the tab as this store read or wrote it last, null when there was none.
   // Another text there was written by a later page of the tab.
   let tabRecord = null;
-  // The content that this store read or stored last, null when there was none, and its lineage.
+  // The content that this store read or stored last and its lineage, null when there was none.
   let content = null;
   let lineage = null;
   // The name of this page in the versions that it makes, and how many it has stored.
@@ -237,19 +250,26 @@ export function createSessionStore({
   // of this same tab and was made from it. That happens where the tab's storage has no room for the
   // drawing, and in Firefox: a page that Back revives there, and its reload too, sees the tab's
   // storage as it was when the page was left, while the shared storage is always as it is now.
-  // So nothing is ever replaced by a drawing that does not contain it. The accepted limits:
+  // `version` is null where there is nothing yet or a record of an earlier time without a lineage:
+  // whatever a page of this tab has stored with one is later.
+  // So no version is ever replaced by one that was not made from it. The accepted limits:
   // - Another tab has drawn meanwhile, and the shared record is its drawing: a page that is revived
-  //   in Firefox cannot know what a later page of its own tab did. The same is true of the place of
-  //   the picture as long as this tab shows the drawing of another one and has no stroke of its own.
-  // - Nor can it know when the later page found no room in the shared storage.
-  // - A duplicated tab has the same identity and cannot be told from a later page of the same tab.
-  //   As long as nothing was changed in the original since, the original takes the later content of
-  //   the copy when Back or Forward brings it back. Once both were changed, none takes the other's.
+  //   in Firefox cannot know what a later page of its own tab did.
+  // - As long as this tab shows the drawing of another one and has no stroke of its own, whatever
+  //   else is changed here (the place of the picture, its crop, another picture, the folder, the
+  //   colours) is no version of its own: an earlier page of this tab that is revived in Firefox does
+  //   not learn of it, and what is drawn there takes its place.
+  // - Nor can such a page know when the later page found no room in the shared storage.
+  // - A duplicated tab has the same identity and cannot be told from a later page of the same tab. A
+  //   page of the original that Back or Forward brings back takes the later content of the copy as
+  //   long as it knows of no change in the original since. In Firefox an earlier page cannot see what
+  //   a later page of the original has drawn, and takes the content of the copy in spite of it.
+  //   Where both changes are known, none takes the place of the other.
   // - More than ANCESTORS_KEPT pages, one after the other, have changed the drawing while an earlier
   //   page was waiting in the browser's page cache: that page no longer finds itself among them.
   function isContinued(shared, version) {
     const later = readSharedLineage(shared);
-    return later !== null && version !== null && isLater(later, version);
+    return later !== null && (version === null || isLater(later, version));
   }
 
   // The lineage of a change that is made here.
@@ -346,9 +366,7 @@ export function createSessionStore({
     isBehind() {
       const [own, shared] = readTexts();
       // Where nothing can be read, there is nothing newer to begin from.
-      if (own !== undefined && own !== tabRecord) return true;
-      // A page that found nothing and stored nothing has nothing that could be lost.
-      return content === null ? readSharedLineage(shared) !== null : isContinued(shared, lineage);
+      return (own !== undefined && own !== tabRecord) || isContinued(shared, lineage);
     },
 
     // Answers separately whether the drawing outlives a reload and whether it is there the next

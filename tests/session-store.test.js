@@ -648,13 +648,18 @@ test("a page that is only loaded changes no record and puts no other page behind
     const first = openPage();
     const strokes = addStroke();
     // A file that was opened through the browser has no version.
-    const picture = pictureRecord("a.png", { source: "browser", version: undefined });
-    first.store.write({ folder: "images", penColor: "#1f1d1a", picture: null, strokes, grounds: [{ picture, strokes }] });
+    const drawnOn = pictureRecord("a.png", { source: "browser", version: undefined });
+    const picture = pictureRecord("b.png", { crop: null });
+    first.store.write({ folder: "images", penColor: "#1f1d1a", picture, strokes, grounds: [{ picture: drawnOn, strokes }] });
     const texts = [textOf(latest), textOf(shared)];
 
     const second = openPage();
-    assert.deepEqual(load(second), { reload: "kept", nextOpening: "kept" });
-    assert.deepEqual([textOf(latest), textOf(shared)], texts, kind);
+    // Once with the picture as it was read and once more when its file is on the pad.
+    for (const shown of [second.session.picture, picture]) {
+      const outcome = second.store.write({ ...second.session, picture: shown });
+      assert.deepEqual(outcome, { reload: "kept", nextOpening: "kept" });
+      assert.deepEqual([textOf(latest), textOf(shared)], texts, kind);
+    }
     assert.equal(first.store.isBehind(), false, kind);
     assert.equal(second.store.isBehind(), false, kind);
 
@@ -664,6 +669,36 @@ test("a page that is only loaded changes no record and puts no other page behind
     second.store.write({ ...second.session, grounds: [moved] });
     assert.equal(first.store.isBehind(), true, kind);
     assert.equal(first.reload().session.grounds[0].picture.offsetX, 70);
+  }
+});
+
+test("a scale is a number for the page, and in the record of the picture always the same text", () => {
+  for (const scale of [0, 1, 437, 1000, null]) {
+    const stored = scale === null ? undefined : String(scale);
+    for (const given of [scale, stored]) {
+      const { shared, openTab } = browserOf("firefox");
+      const { latest, openPage } = openTab();
+      const strokes = addStroke();
+      const picture = pictureRecord("a.png", { scale: given });
+      openPage().store.write({ folder: "images", strokes, picture, grounds: [{ picture, strokes }] });
+      const text = textOf(shared);
+      const record = recordOf(shared);
+      assert.equal(record.picture.scale, stored);
+      assert.equal(record.grounds[0].scale, scale ?? undefined);
+
+      const page = openPage();
+      assert.equal(page.session.picture.scale, scale);
+      assert.equal(page.session.grounds[0].picture.scale, scale);
+      load(page);
+      assert.equal(textOf(shared), text);
+
+      // A record that has them the other way round is of the same version.
+      record.picture.scale = scale;
+      record.grounds[0].scale = stored;
+      for (const storage of [latest, shared]) storage.setItem("symbolPracticeSession", JSON.stringify(record));
+      load(openPage());
+      assert.equal(textOf(shared), text);
+    }
   }
 });
 
@@ -690,6 +725,34 @@ test("a record of an earlier time gets a lineage as soon as a page stores it", (
     const strokes = drawOn(second, 200);
     assert.equal(first.store.isBehind(), true, kind);
     assert.equal(first.reload().session.strokes.length, strokes.length, kind);
+  }
+});
+
+test("a page that has only read a record without a lineage begins anew from what a later page drew", () => {
+  const tab = "1a-2b-3c-4d";
+  const stroke = JSON.stringify(recordOfStroke());
+  const records = [
+    `{"format":1,"revision":"5e-6f-7g-8h","folder":"images","picture":null,"grounds":[],"strokes":[${stroke}]}`,
+    // The first records that named their tab.
+    `{"format":1,"revision":"5e-6f-7g-8h","tab":"${tab}","sequence":7,"penTheme":"current","penColor":"#1f1d1a",`
+      + `"recentColors":["#1f1d1a","#237c6b","#b3342d"],"folder":"images","picture":null,"grounds":[],"strokes":[${stroke}]}`,
+  ];
+  for (const kind of BROWSERS) {
+    for (const record of records) {
+      const { shared, openTab } = browserOf(kind);
+      shared.setItem("symbolPracticeSession", record);
+      const { openPage } = openTab([["symbolPracticeTab", tab], ["symbolPracticeSession", record]]);
+      // It is left before its first save.
+      const first = openPage();
+      assert.equal(first.session.strokes.length, 1);
+      assert.equal(first.store.isBehind(), false, kind);
+
+      const second = openPage();
+      load(second);
+      drawOn(second, 200);
+      assert.equal(first.store.isBehind(), true, kind);
+      assert.deepEqual(xOfStrokes(first.reload().session), [10.5, 200], kind);
+    }
   }
 });
 
@@ -846,6 +909,33 @@ test("a page finds itself among the 32 pages that changed the drawing last", () 
   assert.deepEqual(xOfStrokes(first.reload().session), [100]);
 });
 
+test("however many strokes a later page adds, an earlier page finds itself behind them", () => {
+  const { shared, openTab } = firefox();
+  const { openPage } = openTab();
+  const first = openPage();
+  drawOn(first, 100);
+  const { ancestors, ...version } = recordOf(shared);
+
+  const second = openPage();
+  let { strokes } = second.session;
+  for (let count = 1; count <= 33; count += 1) strokes = drawOn(second, 100 + count, strokes);
+  assert.deepEqual(recordOf(shared).ancestors, [versionOf(version), ...ancestors]);
+  assert.equal(first.store.isBehind(), true);
+  assert.equal(first.reload().session.strokes.length, 34);
+});
+
+test("a shared record that names no real tab becomes the record of the tab that opens it", () => {
+  const { shared, openTab } = firefox();
+  drawOn(openTab().openPage(), 100);
+  for (const name of ["a", "", 7, null]) {
+    const { strokes, ...head } = recordOf(shared);
+    shared.setItem("symbolPracticeSession", JSON.stringify({ ...head, tab: name, strokes }));
+    const { latest, openPage } = openTab();
+    load(openPage());
+    assert.equal(recordOf(shared).tab, latest.getItem("symbolPracticeTab"), JSON.stringify(name));
+  }
+});
+
 test("a lineage that no program wrote counts as none", () => {
   const { shared, openTab } = firefox();
   const { store, view, reload } = openTab().openPage();
@@ -875,13 +965,16 @@ test("a lineage that no program wrote counts as none", () => {
     assert.equal(reload().session.strokes.length, 1, JSON.stringify(wrong));
   }
 
-  // From an own record without a version nothing can have been made: it is read first, and what is
-  // drawn next has a lineage again.
+  // An own record without a version is older than what a page of this tab has stored with one, but
+  // it does not give way to another tab. What is drawn next has a lineage again.
   for (const wrong of wrongs.filter((fields) => !("tab" in fields))) {
-    put(shared, later);
     put(view, { ...own, ...wrong });
+    put(shared, later);
+    assert.equal(reload().session.strokes.length, 2, JSON.stringify(wrong));
+    put(shared, { ...later, tab: "4-5-6-z" });
     const page = reload();
     assert.deepEqual(xOfStrokes(page.session), [100], JSON.stringify(wrong));
+    assert.equal(page.store.isBehind(), false);
     drawOn(page, 200);
     assert.equal(recordOf(view).sequence, 1);
     assert.deepEqual(recordOf(view).ancestors, []);
@@ -953,7 +1046,9 @@ function walk({ kind, company, seed, length }) {
       picture: session?.picture ?? pictureRecord("a.png"),
       steps: strokes.map((stroke, index) => strokes.slice(0, index)),
     };
+    // The picture is stored as it was read, and again when its file is on the pad.
     save(pad);
+    save({ ...pad, picture: { ...pad.picture, scale: String(pad.picture.scale) } });
     return pad;
   }
   function addTab(identity, opened) {
@@ -992,7 +1087,7 @@ function walk({ kind, company, seed, length }) {
       if (steps.length) change(tab, { strokes: steps.at(-1), steps: steps.slice(0, -1) }, true);
     },
     clear: (tab) => shownIn(tab).strokes.length && draw(tab, []),
-    move: (tab) => change(tab, { picture: pictureRecord("a.png", { offsetX: 1000 + trace.length }) }, false),
+    move: (tab) => change(tab, { picture: pictureRecord("a.png", { scale: trace.length - 1 }) }, false),
     open(tab) {
       tab.position += 1;
       tab.pads.splice(tab.position, Infinity, showPad(tab, tab.opened.openPage()));

@@ -257,8 +257,7 @@ function getStorageWarning({ reload, nextOpening }) {
 function makePictureRecord({ item, page, place }) {
   const { name, folder, type, source, version, mtime, size } = item;
   const { crop, fit, zoom, offsetX, offsetY } = place;
-  // As text: the versions before this one take the number 0 (the smallest scale) for "no scale".
-  const scale = String(exponentialRangePosition(zoom, 1));
+  const scale = exponentialRangePosition(zoom, 1);
   return { name, folder, type, source, version, mtime, size, page, crop, fit, scale, offsetX, offsetY };
 }
 
