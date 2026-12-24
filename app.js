@@ -267,6 +267,11 @@ function getStorageWarning({ reload, nextOpening }, strokes, countStored) {
   const [when, kept] = reload === "failed"
     ? ["after a reload", countStored("reload")]
     : ["once this tab is closed", countStored("nextOpening")];
+  // The storage of the tab has no room, the shared one has taken the drawing: a reload finds it
+  // there, until another tab draws and this one is left with the earlier state that it has.
+  if (reload === "failed" && nextOpening === "kept" && kept === strokes) {
+    return "This drawing is too large for the browser to keep: after a reload it will be there only until another tab draws.";
+  }
   let rest = `an earlier state of it will be there, with ${kept} strokes where there are ${strokes} now`;
   if (kept === 0) rest = "nothing of it will be there";
   // The strokes are all there, or as many: something else is missing, or cannot be told.

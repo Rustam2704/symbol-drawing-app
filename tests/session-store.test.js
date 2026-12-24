@@ -429,12 +429,13 @@ test("a drawing waits for room also in place of a record that has no revision", 
   }
 });
 
-test("a full tab storage gives up its record only for the same drawing in the shared one", (t) => {
+test("a full tab storage keeps the record that it has, and the answer tells that it took no other", (t) => {
   t.mock.method(console, "warn", () => {});
   const { shared, openTab } = browser();
   const { tab, store, session, reload } = openTab();
   store.write({ ...drawing(), folder: "earlier" });
   const other = openTab();
+  const earlier = tab.getItem("symbolPracticeSession");
   tab.setItem = refuse;
 
   // The shared record has another drawing: the earlier record of the tab is the only one.
@@ -443,18 +444,22 @@ test("a full tab storage gives up its record only for the same drawing in the sh
   assert.deepEqual(reload().session.strokes, RESTORED_STROKES);
   assert.equal(session, null);
 
-  // The shared record takes the drawing: a reload answers with it, not with the earlier one.
+  // The shared record takes the drawing, the tab's storage does not: its earlier record stays.
   const strokes = addStroke(addStroke(drawing().strokes), 200);
-  assert.deepEqual(store.write({ folder: "images", strokes }), { reload: "kept", nextOpening: "kept" });
-  assert.equal(tab.values.size, 0);
-  assert.equal(reload().session.strokes.length, 3);
+  assert.deepEqual(store.write({ folder: "images", strokes }), { reload: "failed", nextOpening: "kept" });
+  assert.equal(tab.getItem("symbolPracticeSession"), earlier);
+  assert.equal(store.isBehind(), false);
+  // These tabs have no identity: which record is the newer one of the tab cannot be told, and a
+  // reload has the earlier state, as the page was told.
+  assert.deepEqual(storedOf(store), { reload: 1, nextOpening: 3 });
+  assert.equal(reload().session.folder, "earlier");
 
   shared.setItem = refuse;
   assert.deepEqual(
     store.write({ folder: "images", strokes: addStroke(strokes, 300) }),
     { reload: "failed", nextOpening: "failed" },
   );
-  assert.equal(reload().session.strokes.length, 3);
+  assert.deepEqual(storedOf(store), { reload: 1, nextOpening: 3 });
 });
 
 test("a record written before there were revisions is read and continued", () => {
@@ -512,22 +517,23 @@ test("a page is behind when a later page of its tab has stored anything", () => 
 
 test("a page is behind also when the later page found no room in the tab's storage", (t) => {
   t.mock.method(console, "warn", () => {});
-  const { openTab } = browser();
-  const { tab, store: first } = openTab();
-  first.write(drawing());
-  const { store: second, session } = openTab(tab);
-  const accept = tab.setItem;
-  tab.setItem = refuse;
+  for (const kind of BROWSERS) {
+    const tab = browserOf(kind).openTab();
+    const first = tab.openPage();
+    const strokes = drawOn(first, 100);
+    const second = tab.openPage();
+    const earlier = textOf(tab.latest);
+    second.view.setItem = refuse;
 
-  // The drawing is only in the shared record then, and the tab has none.
-  second.write({ folder: "images", strokes: addStroke(session.strokes) });
-  assert.equal(tab.values.size, 0);
-  assert.equal(second.isBehind(), false);
-  assert.equal(first.isBehind(), true);
+    // The drawing is only in the shared record then, and the tab has its earlier state.
+    second.store.write({ folder: "images", strokes: addStroke(strokes, 200) });
+    assert.equal(textOf(tab.latest), earlier, kind);
+    assert.equal(second.store.isBehind(), false, kind);
+    assert.equal(first.store.isBehind(), true, kind);
 
-  tab.setItem = accept;
-  assert.equal(first.read().strokes.length, 2);
-  assert.equal(first.isBehind(), false);
+    assert.equal(first.store.read().strokes.length, 2, kind);
+    assert.equal(first.store.isBehind(), false, kind);
+  }
 });
 
 const BROWSERS = ["firefox", "chromium"];
@@ -990,7 +996,7 @@ test("the tab that drew does not put its earlier state over what another tab has
   }
 });
 
-test("a change that the shared storage did not take still waits after a reload", (t) => {
+test("a change that the shared storage did not take is offered again by the page, but not after a reload", (t) => {
   t.mock.method(console, "warn", () => {});
   for (const kind of BROWSERS) {
     for (const who of ["drawer", "guest"]) {
@@ -1000,21 +1006,31 @@ test("a change that the shared storage did not take still waits after a reload",
       const accept = shared.setItem;
       shared.setItem = refuse;
       assert.deepEqual(movePictureOn(page, 77), { reload: "kept", nextOpening: "failed" }, `${kind}, ${who}`);
-
-      const reloaded = page.reload();
-      assertPlace(reloaded.session, 77, `${kind}, ${who}`);
-      // Still not there, and still told.
-      assert.deepEqual(load(reloaded), { reload: "kept", nextOpening: "failed" }, `${kind}, ${who}`);
       assertPlace(recordOf(shared), 0, `${kind}, ${who}`);
+      // The page offers it again with whatever it stores next.
       shared.setItem = accept;
+      assert.deepEqual(changeOn(page, { penColor: GREEN }), KEPT, `${kind}, ${who}`);
+      assertPlace(recordOf(shared), 77, `${kind}, ${who}`);
+
+      shared.setItem = refuse;
+      assert.deepEqual(movePictureOn(page, 88), { reload: "kept", nextOpening: "failed" }, `${kind}, ${who}`);
+      shared.setItem = accept;
+      // The reloaded page shows the change and has nothing of its own to store yet: the record of
+      // the tab tells nothing of what the shared one lacks.
+      const reloaded = page.reload();
+      assertPlace(reloaded.session, 88, `${kind}, ${who}`);
+      assert.deepEqual(Object.keys(recordOf(reloaded.view)).filter((key) => key === "waits" || key === "replaces"), []);
       assert.deepEqual(load(reloaded), KEPT, `${kind}, ${who}`);
       assertPlace(recordOf(shared), 77, `${kind}, ${who}`);
-      assertPlace(openTab().openPage().session, 77, `${kind}, ${who}`);
+      // What it changes from then on is stored as ever.
+      assert.deepEqual(movePictureOn(reloaded, 99), KEPT, `${kind}, ${who}`);
+      assertPlace(recordOf(shared), 99, `${kind}, ${who}`);
+      assertPlace(openTab().openPage().session, 99, `${kind}, ${who}`);
     }
   }
 });
 
-test("a change that waits over a reload does not take with it what another tab has changed since", (t) => {
+test("a reloaded page whose change the shared storage did not take leaves what another tab has changed since", (t) => {
   t.mock.method(console, "warn", () => {});
   for (const kind of BROWSERS) {
     for (const who of ["drawer", "guest"]) {
@@ -1025,20 +1041,21 @@ test("a change that waits over a reload does not take with it what another tab h
       const accept = shared.setItem;
       shared.setItem = refuse;
       assert.deepEqual(changeOn(page, { folder: "other" }), { reload: "kept", nextOpening: "failed" }, `${kind}, ${who}`);
-      // The tab's record tells a reload what waits, and a page that only loads leaves it as it is.
-      assert.deepEqual(recordOf(page.view).waits, { folder: "images" }, `${kind}, ${who}`);
       const reloaded = page.reload();
-      const waitingRecord = textOf(reloaded.view);
-      assert.deepEqual(load(reloaded), { reload: "kept", nextOpening: "failed" }, `${kind}, ${who}`);
-      assert.equal(textOf(reloaded.view), waitingRecord, `${kind}, ${who}`);
+      const record = textOf(reloaded.view);
 
       // There is room again, and another tab moves the picture before this one stores anything.
       shared.setItem = accept;
       assert.deepEqual(movePictureOn(other, 77), KEPT, `${kind}, ${who}`);
+      // A page that only loads changes neither record.
+      const stored = textOf(shared);
       assert.deepEqual(load(reloaded), KEPT, `${kind}, ${who}`);
-      assert.equal(recordOf(shared).folder, "other", `${kind}, ${who}`);
+      assert.equal(textOf(reloaded.view), record, `${kind}, ${who}`);
+      assert.equal(textOf(shared), stored, `${kind}, ${who}`);
+      // What it changes itself joins what the other tab did, part by part.
+      assert.deepEqual(changeOn(reloaded, { penColor: GREEN }), KEPT, `${kind}, ${who}`);
+      assert.deepEqual([recordOf(shared).folder, recordOf(shared).penColor], ["images", GREEN], `${kind}, ${who}`);
       assertPlace(recordOf(shared), 77, `${kind}, ${who}`);
-      // Taken there, it waits no more: what the other tab makes of it next stays.
       assert.deepEqual(changeOn(other, { folder: "third" }), KEPT, `${kind}, ${who}`);
       assert.deepEqual(movePictureOn(reloaded, 33), KEPT, `${kind}, ${who}`);
       assert.equal(recordOf(shared).folder, "third", `${kind}, ${who}`);
@@ -1047,148 +1064,51 @@ test("a change that waits over a reload does not take with it what another tab h
   }
 });
 
-test("a change that waited over a reload and was taken back leaves the part to the other tabs", (t) => {
-  t.mock.method(console, "warn", () => {});
-  for (const kind of BROWSERS) {
-    const { shared, openTab } = browserWithDrawing(kind);
-    const [page, other] = [openTab().openPage(), openTab().openPage()];
-    [page, other].forEach(load);
-    const accept = shared.setItem;
-    shared.setItem = refuse;
-    changeOn(page, { folder: "other" });
-    const reloaded = page.reload();
-    // Back to what the shared record has: nothing waits any more, and the record says so.
-    assert.deepEqual(changeOn(reloaded, { folder: "images" }), { reload: "kept", nextOpening: "failed" }, kind);
-    assert.equal("waits" in recordOf(reloaded.view), false, kind);
-
-    shared.setItem = accept;
-    assert.deepEqual(changeOn(other, { folder: "third" }), KEPT, kind);
-    assert.deepEqual(load(reloaded.reload()), KEPT, kind);
-    assert.equal(recordOf(shared).folder, "third", kind);
-  }
-});
-
-test("a change made while the shared storage could not be used waits for it over a reload", () => {
-  const shared = memoryStorage();
-  let isUsable = true;
-  const openIn = (storage) => {
-    const store = createSessionStore({
-      getStorages: () => [storage, isUsable ? shared : null],
-      tab: ensureTabIdentity({ getStorage: () => storage }),
-    });
-    return { store, session: store.read() };
-  };
-  const [drawing, other] = [memoryStorage(), memoryStorage()];
-  openIn(drawing).store.write({ folder: "images", penColor: BLACK, strokes: addStroke() });
-  const guest = openIn(other);
-  assert.deepEqual(load(guest), KEPT);
-
-  isUsable = false;
-  assert.deepEqual(changeOn(guest, { folder: "other" }), { reload: "kept", nextOpening: "unavailable" });
-  const reloaded = openIn(other);
-  assert.equal(reloaded.session.folder, "other");
-  // Usable again, and the tab that drew has taken another pen meanwhile.
-  isUsable = true;
-  assert.deepEqual(changeOn(openIn(drawing), { penColor: GREEN }), KEPT);
-  assert.deepEqual(load(reloaded), KEPT);
-  assert.deepEqual([recordOf(shared).folder, recordOf(shared).penColor], ["other", GREEN]);
-});
-
-test("a part that was not there before waits over a reload like a changed one", (t) => {
+test("a drawing that only the shared storage took is not lost when another tab draws", (t) => {
   t.mock.method(console, "warn", () => {});
   for (const kind of BROWSERS) {
     const { shared, openTab } = browserOf(kind);
-    openTab().openPage().store.write({ folder: "images", strokes: addStroke() });
     const page = openTab().openPage();
-    load(page);
-    const accept = shared.setItem;
-    shared.setItem = refuse;
-    const added = { picture: pictureRecord("b.png", { offsetX: 5 }) };
-    assert.deepEqual(changeOn(page, added), { reload: "kept", nextOpening: "failed" }, kind);
+    const first = drawOn(page, 100);
+    const other = openTab().openPage();
+    const earlier = textOf(page.view);
+    page.view.setItem = refuse;
 
-    const reloaded = page.reload();
-    shared.setItem = accept;
-    assert.deepEqual(load(reloaded), KEPT, kind);
-    assert.equal(recordOf(shared).picture?.name, "b.png", kind);
+    // The tab's storage takes no more, the shared one does: the page is told so.
+    const strokes = addStroke(first, 200);
+    assert.deepEqual(page.store.write({ folder: "images", strokes }), { reload: "failed", nextOpening: "kept" }, kind);
+    assert.equal(textOf(page.view), earlier, kind);
+    assert.equal(page.store.isBehind(), false, kind);
+    // The newest record of the tab is the shared one: a reload shows all of the drawing.
+    assert.deepEqual(storedOf(page.store), { reload: 2, nextOpening: 2 }, kind);
+    assert.deepEqual(xOfStrokes(page.reload().session), [100, 200], kind);
+
+    // Another tab draws: the shared record is its drawing, and this tab has its earlier state.
+    drawOn(other, 300, []);
+    assert.deepEqual(recordOf(shared).strokes.length, 1, kind);
+    assert.deepEqual(storedOf(page.store), { reload: 1, nextOpening: 1 }, kind);
+    assert.deepEqual(xOfStrokes(page.reload().session), [100], kind);
   }
 });
 
-test("strokes that the shared storage has not got make the tab's record no larger than they are", (t) => {
+test("a page that only loads changes no record while the shared storage is full, and tells that it is", (t) => {
   t.mock.method(console, "warn", () => {});
   for (const kind of BROWSERS) {
-    const { shared, tab } = browserWithDrawing(kind);
-    const page = tab.openPage();
-    load(page);
+    const { shared, openTab } = browserOf(kind);
+    const tab = openTab();
+    const first = tab.openPage();
+    const strokes = drawOn(first, 100);
     shared.setItem = refuse;
-    // The picture that the new stroke is drawn over is told with it, as the pad does.
-    const strokes = addStroke(page.session.strokes, 300);
-    const grounds = [{ picture: page.session.picture, strokes }];
-    assert.deepEqual(page.store.write({ ...page.session, strokes, grounds }), { reload: "kept", nextOpening: "failed" }, kind);
-    assert.equal("waits" in recordOf(page.view), false, kind);
-  }
-});
-
-test("a stroke drawn while the shared storage could not be used gets there after a reload", () => {
-  const [tab, shared] = [memoryStorage(), memoryStorage()];
-  let isUsable = true;
-  const open = () => {
-    const store = createSessionStore({
-      getStorages: () => [tab, isUsable ? shared : null],
-      tab: ensureTabIdentity({ getStorage: () => tab }),
-    });
-    return { store, session: store.read() };
-  };
-  open().store.write({ folder: "images", strokes: addStroke() });
-
-  isUsable = false;
-  const page = open();
-  const drawn = { folder: "images", strokes: addStroke(page.session.strokes, 200) };
-  assert.deepEqual(page.store.write(drawn), { reload: "kept", nextOpening: "unavailable" });
-  const reloaded = open();
-  isUsable = true;
-  assert.deepEqual(load(reloaded), KEPT);
-  assert.equal(recordOf(shared).strokes.length, 2);
-});
-
-test("a page that only loads changes no record while the shared storage cannot be used", () => {
-  for (const wasUsable of [false, true]) {
-    const [tab, shared] = [memoryStorage(), memoryStorage()];
-    let isUsable = wasUsable;
-    const open = () => {
-      const store = createSessionStore({
-        getStorages: () => [tab, isUsable ? shared : null],
-        tab: ensureTabIdentity({ getStorage: () => tab }),
-      });
-      return { store, session: store.read() };
-    };
-    // Never usable, or gone after the drawing was stored there.
-    const first = open();
-    first.store.write({ folder: "images", strokes: addStroke() });
-    isUsable = false;
-    const written = textOf(tab);
-    for (const page of [open(), open()]) {
-      assert.deepEqual(load(page), { reload: "kept", nextOpening: "unavailable" }, `usable before: ${wasUsable}`);
-      assert.equal(textOf(tab), written, `usable before: ${wasUsable}`);
-      assert.equal(first.store.isBehind(), false, `usable before: ${wasUsable}`);
+    // A stroke that the shared storage has no room for: the tab's record names what it may replace.
+    const failed = { reload: "kept", nextOpening: "failed" };
+    assert.deepEqual(first.store.write({ folder: "images", strokes: addStroke(strokes, 200) }), failed, kind);
+    assert.equal(recordOf(tab.latest).replaces, recordOf(shared).revision, kind);
+    const written = textOf(tab.latest);
+    for (const page of [tab.openPage(), tab.openPage()]) {
+      assert.deepEqual(load(page), failed, kind);
+      assert.equal(textOf(tab.latest), written, kind);
+      assert.equal(first.store.isBehind(), false, kind);
     }
-  }
-});
-
-test("what no program wrote about a waiting change does not keep the drawing from being read", (t) => {
-  t.mock.method(console, "warn", () => {});
-  const { shared, openTab } = browser();
-  const { tab, store } = openTab();
-  store.write({ folder: "images", strokes: addStroke() });
-  const deep = `${"[".repeat(5000)}${"]".repeat(5000)}`;
-  const record = textOf(tab);
-  for (const waits of ["5", '"all"', "[]", '{"strokes":[1],"picture":5,"grounds":"g"}', `{"folder":${deep}}`]) {
-    tab.setItem("symbolPracticeSession", record.replace(',"strokes":[', `,"waits":${waits},"strokes":[`));
-    // The record of the tab is the only one.
-    shared.removeItem("symbolPracticeSession");
-    const { session, store: reloaded } = openTab(tab);
-    assert.equal(session?.strokes.length, 1, waits.slice(0, 40));
-    assert.equal(session.folder, "images", waits.slice(0, 40));
-    assert.deepEqual(reloaded.write(session), KEPT, waits.slice(0, 40));
   }
 });
 

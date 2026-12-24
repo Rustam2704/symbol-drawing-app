@@ -200,28 +200,6 @@ function addChanges(head, fields, now, revision) {
   return describe({ ...head, ...Object.fromEntries(fields.map((field) => [field, latest[field]])) }, revision);
 }
 
-// What a tab's record tells of the content that the shared record has taken, where it is not the
-// content of the tab's record itself: these fields as they are in the described content `before`,
-// null for a field that has nothing there.
-function listFormer(before, fields) {
-  const former = JSON.parse(before);
-  return Object.fromEntries(fields.map((field) => [field, former?.[field] ?? null]));
-}
-
-// The described content that the shared record has taken, from the content of a tab's record and
-// what `listFormer` has put into the record as `waits`. It is only ever compared with, field by
-// field, so whatever else stands there tells nothing.
-function restoreFormer(content, waits) {
-  if (waits === null || typeof waits !== "object") return content;
-  try {
-    // Without its empty values, like every described content.
-    return JSON.stringify({ ...JSON.parse(content), ...waits }, (key, value) => value ?? undefined);
-  } catch {
-    // Nested deeper than can be written again: no program has made it, and it tells nothing.
-    return content;
-  }
-}
-
 // What a stored record is known by: its revision or, when it is damaged or has none, a number made
 // of its whole text.
 function identify(text) {
@@ -260,8 +238,10 @@ export function createSessionStore({
   let content = null;
   let lineage = null;
   // The content up to which the changes of this page are in the shared record, null when none of
-  // it is: `content`, but for a change that the shared record has not taken. The tab's record tells
-  // where the two differ, so that a reload knows as much as the page did.
+  // it is: `content`, but for a change that the shared record has not taken. Such a change is
+  // offered again with the next one as long as the page lives. A reload begins from the tab's
+  // record: what besides the strokes found no room in the shared storage before it, and was told
+  // so then, is not offered there again.
   let sharedContent = null;
   // The name of this page in the versions that it makes, and how many it has stored.
   const page = createRandomName();
@@ -409,7 +389,11 @@ export function createSessionStore({
     }
   }
 
-  function writeTab(storage, text, isShared) {
+  // The tab's record is the only one that no other tab replaces, so the answer is about it alone.
+  // What it held before stays there: a reload reads the newest record of this tab, which is the
+  // shared one as long as that is still this tab's drawing, and this earlier state once another tab
+  // has drawn.
+  function writeTab(storage, text) {
     if (!storage) return "unavailable";
     try {
       storage.setItem(KEY, text);
@@ -417,11 +401,7 @@ export function createSessionStore({
       return "kept";
     } catch (error) {
       console.warn("The drawing could not be stored for this tab.", error);
-      if (!isShared) return "failed";
-      // A reload then finds the shared record, and not an earlier state of the drawing here.
-      storage.removeItem(KEY);
-      tabRecord = null;
-      return "kept";
+      return "failed";
     }
   }
 
@@ -437,8 +417,7 @@ export function createSessionStore({
           const session = readSession(saved);
           remember(saved, session.strokes);
           content = describe(saved, held.revision);
-          // What the shared record did not take of this record waits for it after a reload, too.
-          sharedContent = restoreFormer(content, saved.waits);
+          sharedContent = content;
           lineage = tab === null ? null : readLineage(saved);
           return session;
         } catch {
@@ -502,32 +481,27 @@ export function createSessionStore({
       // accepted limit: where two tabs that show the same strokes change the same part, the next
       // opening shows the one that was stored last. With a new stroke the page stores all that it
       // shows: the stroke was drawn over that.
-      const sharedLine = isOfAnotherTab ? drawer.line : nextLineage && { tab, ...nextLineage };
       const changed = listChanged(sharedContent, nextContent);
+      // The shared record has the lineage of what it holds: with nothing of this page to add, it
+      // stays the version that it is.
+      const keepsLine = isOfAnotherTab || (drawer !== null && changed.length === 0);
+      const sharedLine = keepsLine ? drawer.line : nextLineage && { tab, ...nextLineage };
       const sharedRecord = makeRecord(
         drawer === null ? nextContent : addChanges(drawer.head, changed, nextContent, revision),
         { ...sharedLine },
       );
       const nextOpening = writeShared(shared, sharedRecord, isChanged);
       if (nextOpening === "kept") sharedContent = nextContent;
-      // What a shared storage that is full or cannot be used has not taken, it may take later, also
-      // after a reload: the tab's record keeps the right to replace the shared record, and tells
-      // what of the content waits. Without that a reloaded page would drop the change, or put all
-      // that it shows over what the other tabs have changed meanwhile. Only a change under strokes
-      // that the shared record has can wait so: strokes that it has not got take all with them when
-      // they get there, and what they were drawn over before would only take room that they need.
-      // A record of which all is taken tells nothing, so that a page which only loads changes none.
-      const isWaiting = nextOpening === "failed" || nextOpening === "unavailable";
-      const hasWaitingPart = isWaiting && changed.length > 0 && held.replaces === held.revision;
-      // The right to replace the record of these very strokes, or none where there is no record,
-      // is what a reload takes a record to have anyway: told, it would change the text of the
-      // record at the first load after it.
-      const hasOwnRight = isWaiting && held.replaces !== null && held.replaces !== held.revision;
-      const rights = {
-        replaces: hasOwnRight ? held.replaces : undefined,
-        waits: hasWaitingPart ? listFormer(sharedContent, changed) : undefined,
-      };
-      const reload = writeTab(own, makeRecord(nextContent, { ...nextLineage, ...rights }), nextOpening === "kept");
+      // Strokes that a full shared storage has not taken may get there later, also after a reload:
+      // the tab's record then names the shared record that they may replace. Without that a
+      // reloaded page would find the shared record occupied, and would no longer tell that its
+      // strokes are not there. The right to replace the record of these very strokes, or none where
+      // there is no record, is what a reload takes a record to have anyway: told, it would change
+      // the text of the record at the first load after it.
+      const hasOwnRight = nextOpening === "failed"
+        && held.replaces !== null && held.replaces !== held.revision;
+      const rights = hasOwnRight ? { replaces: held.replaces } : {};
+      const reload = writeTab(own, makeRecord(nextContent, { ...nextLineage, ...rights }));
       if (reload === "kept" || nextOpening === "kept") {
         content = nextContent;
         lineage = nextLineage;
