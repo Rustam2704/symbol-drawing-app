@@ -1,15 +1,19 @@
 import base64
+import errno
 import mimetypes
 import os
 import re
 import shutil
+import stat
+import sys
+from contextlib import suppress
 from io import BytesIO
 from pathlib import Path
-from threading import Lock
 from urllib.parse import quote
 from uuid import uuid4
 
-from symbol_library import read_study_set
+from file_lock import hold
+from symbol_library import read_study_set, set_font_folders
 
 
 ROOT = Path(__file__).resolve().parent
@@ -18,9 +22,20 @@ IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".ico", ".avif", ".gif", "
 LIBRARY_EXTENSIONS = IMAGE_EXTENSIONS | {".pdf"}
 ARCHIVE_FOLDER = "crop-originals-signs-app"
 
-# One crop at a time: it checks, chooses names and replaces files as a single action.
-_crop_lock = Lock()
-_temporary_name = re.compile(r"\.crop-[0-9a-f]{32}\.tmp")
+# In the archive folder. One crop at a time for each archive, whatever program makes it: a crop
+# checks, chooses names and replaces files as a single action.
+CROP_LOCK = ".crop-lock"
+
+# Unfinished files of a crop, each in the folder and so on the disk of its final name. The two
+# names differ because an archive may be opened as a folder of pictures itself: what lies there
+# under the first name belongs to the lock in it, under the second to the lock one level deeper.
+_original_copy_name = re.compile(r"\.crop-[0-9a-f]{32}\.tmp")
+_new_picture_name = re.compile(r"\.cropped-[0-9a-f]{32}\.tmp")
+
+# What systems answer where files cannot have a second name (EINVAL: Windows).
+_NO_HARD_LINKS = {
+    errno.EPERM, errno.EACCES, errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSYS, errno.EINVAL, errno.EXDEV,
+}
 
 
 def resolve_folder(raw_folder=""):
@@ -85,16 +100,19 @@ def make_item(path):
 def list_library_items(folder):
     study_set = read_study_set(folder)
     if study_set is None:
-        folders = [folder]
+        entries = list(folder.iterdir())
     else:
-        # A generated set keeps its pictures in a folder for every font; one may be deleted.
-        folders = [path for path in (folder / font for font in study_set["files"]) if path.is_dir()]
+        # A generated set keeps its pictures in a folder for every font.
+        entries = []
+        for font_folder in set_font_folders(folder, study_set).values():
+            try:
+                entries.extend(font_folder.iterdir())
+            except OSError as error:
+                # One font that cannot be read must not hide the others.
+                print(f"The pictures in {font_folder} are left out of the list: {error}", file=sys.stderr)
 
     items = []
-    for path in sorted(
-        (entry for source in folders for entry in source.iterdir()),
-        key=lambda entry: str(entry).casefold(),
-    ):
+    for path in sorted(entries, key=lambda entry: str(entry).casefold()):
         if path.suffix.lower() not in LIBRARY_EXTENSIONS:
             continue
         try:
@@ -142,79 +160,168 @@ def write_like(path, content, picture):
     shutil.copystat(picture, path)
 
 
+def remove_own_file(path, kept_as=None):
+    """Remove a file that a crop has made, or one name of it if it is kept under another.
+
+    One that cannot be removed is left to the next crop: it changes nothing for this one.
+    """
+    try:
+        try:
+            path.unlink(missing_ok=True)
+        except PermissionError:
+            # Windows removes no read-only file, and a crop has the rights of the user's picture.
+            rights = stat.S_IMODE(path.stat().st_mode)
+            path.chmod(rights | stat.S_IWRITE)
+            try:
+                path.unlink(missing_ok=True)
+            finally:
+                if kept_as:
+                    # Both names are the same file with the same rights.
+                    kept_as.chmod(rights)
+    except OSError as error:
+        print(f"Cannot remove the unfinished file {path}: {error}", file=sys.stderr)
+
+
+def is_second_name(path, source):
+    try:
+        known, found = source.stat(), path.lstat()
+    except OSError:
+        return False
+    # The count as well: some file systems without hard links give every file the same number.
+    return known.st_nlink > 1 and os.path.samestat(known, found)
+
+
+def take_name(source, path):
+    """Rename a finished file in its folder; FileExistsError when the name is taken."""
+    try:
+        os.link(source, path)
+    except OSError as error:
+        # A network disk can answer with an error, "exists" included, after it has made the link.
+        if not is_second_name(path, source):
+            if error.errno not in _NO_HARD_LINKS:
+                raise
+            take_name_without_links(source, path)
+            return
+    remove_own_file(source, kept_as=path)
+
+
+def take_name_without_links(source, path):
+    """The same for a file system without hard links, such as FAT.
+
+    An empty file takes the name first, so nobody's file is replaced. A server killed between the
+    two steps leaves that empty file: such a file system has nothing that does both at once.
+    """
+    path.open("xb").close()
+    try:
+        os.replace(source, path)
+    except BaseException:
+        remove_own_file(path)
+        raise
+
+
 def move_to_free_name(source, folder, file_name):
-    """Give a finished file a name that nobody has; an existing file is never replaced."""
+    """Give a finished file of this folder a name that nobody has; no file is ever replaced."""
     while True:
         path = get_available_path(folder, file_name)
         try:
-            # Taken by an empty file first: unlike a hard link, every file system can do this.
-            path.open("xb").close()
+            take_name(source, path)
         except FileExistsError:
             continue
-        try:
-            os.replace(source, path)
-        except BaseException:
-            path.unlink(missing_ok=True)
-            raise
         return path
 
 
-def discard_unfinished_crops(archive_dir):
-    """Remove what a server killed in the middle of a crop has left behind."""
-    for path in archive_dir.iterdir():
-        if _temporary_name.fullmatch(path.name):
-            path.unlink(missing_ok=True)
+def hold_archive(folder):
+    """Return the archive folder, its lock taken by this crop, and whether the folder is new."""
+    archive_dir = folder / ARCHIVE_FOLDER
+    while True:
+        is_new = not archive_dir.is_dir()
+        archive_dir.mkdir(exist_ok=True)
+        try:
+            return archive_dir, hold(archive_dir / CROP_LOCK), is_new
+        except FileNotFoundError:
+            # Another crop has failed meanwhile and removed the folder it had made.
+            continue
+
+
+def discard_unfinished_crops(folder, archive_dir):
+    """Remove what killed servers have left of their crops; only under a lock that proves it."""
+    for place, name in ((folder, _new_picture_name), (archive_dir, _original_copy_name)):
+        try:
+            leftovers = [path for path in place.iterdir() if name.fullmatch(path.name)]
+        except OSError as error:
+            print(f"Cannot look for unfinished files in {place}: {error}", file=sys.stderr)
+            continue
+        for path in leftovers:
+            remove_own_file(path)
+
+
+def is_unchanged(path, version):
+    try:
+        return file_version(path) == version
+    except OSError:
+        return False
 
 
 def save_cropped_image(folder, image_path, cropped_mime, cropped_bytes, expected_version=None):
     """Keep the original in the archive folder and put the cropped picture in its place.
 
-    A crop that fails leaves the folder as it was.
+    A crop that fails leaves the folder as it was. If the disk does not confirm that the original
+    is still in its place, the copy in the archive stays: it may be the only one.
     """
-    with _crop_lock:
-        if not image_path.is_file() or (
-            expected_version and file_version(image_path) != expected_version
-        ):
-            raise ValueError(
-                "The picture was changed by another program after it was opened. "
-                "Press Refresh, open it again and repeat the crop."
+    archive_dir, lock, archive_is_new = hold_archive(folder)
+    try:
+        with lock:
+            if lock.proves_death:
+                discard_unfinished_crops(folder, archive_dir)
+            return _replace_with_crop(
+                folder, archive_dir, image_path, cropped_mime, cropped_bytes, expected_version
             )
-
-        archive_dir = folder / ARCHIVE_FOLDER
-        archive_is_new = not archive_dir.exists()
-        archive_dir.mkdir(exist_ok=True)
-        discard_unfinished_crops(archive_dir)
-
-        new_picture, original_copy = (
-            archive_dir / f".crop-{uuid4().hex}.tmp" for _ in range(2)
-        )
-        created = [new_picture, original_copy]
-        try:
-            # Both files are complete on disk before anything the user knows is touched.
-            write_like(new_picture, BytesIO(cropped_bytes), image_path)
-            with image_path.open("rb") as original:
-                write_like(original_copy, original, image_path)
-
-            archived_path = move_to_free_name(original_copy, archive_dir, image_path.name)
-            created.append(archived_path)
-            if image_path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"} or (
-                cropped_mime == "image/png" and image_path.suffix.lower() != ".png"
-            ):
-                output_path = move_to_free_name(new_picture, folder, f"{image_path.stem}.png")
-            else:
-                output_path = image_path
-                os.replace(new_picture, output_path)
-        except BaseException:
-            for path in created:
-                path.unlink(missing_ok=True)
-            if archive_is_new and not any(archive_dir.iterdir()):
+    except BaseException:
+        if archive_is_new:
+            # Refused by the system when anything is in it, such as the original or another crop.
+            with suppress(OSError):
                 archive_dir.rmdir()
-            raise
+        raise
 
-        if output_path != image_path:
-            try:
-                image_path.unlink()
-            except OSError:
-                # In use by another program. The crop is saved; the caller sees the old file is left.
-                pass
-        return output_path, archived_path
+
+def _replace_with_crop(folder, archive_dir, image_path, cropped_mime, cropped_bytes, expected_version):
+    version = file_version(image_path) if image_path.is_file() else None
+    if version is None or (expected_version and version != expected_version):
+        raise ValueError(
+            "The picture was changed by another program after it was opened. "
+            "Press Refresh, open it again and repeat the crop."
+        )
+
+    new_picture = folder / f".cropped-{uuid4().hex}.tmp"
+    original_copy = archive_dir / f".crop-{uuid4().hex}.tmp"
+    archived_path = None
+    try:
+        # Both files are complete on disk before anything the user knows is touched.
+        write_like(new_picture, BytesIO(cropped_bytes), image_path)
+        with image_path.open("rb") as original:
+            write_like(original_copy, original, image_path)
+
+        archived_path = move_to_free_name(original_copy, archive_dir, image_path.name)
+        if image_path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"} or (
+            cropped_mime == "image/png" and image_path.suffix.lower() != ".png"
+        ):
+            output_path = move_to_free_name(new_picture, folder, f"{image_path.stem}.png")
+        else:
+            output_path = image_path
+            os.replace(new_picture, output_path)
+    except BaseException:
+        # An error of the last step does not say whether the step was carried out.
+        if archived_path and is_unchanged(image_path, version):
+            remove_own_file(archived_path)
+        raise
+    finally:
+        remove_own_file(new_picture)
+        remove_own_file(original_copy)
+
+    if output_path != image_path:
+        try:
+            image_path.unlink()
+        except OSError:
+            # In use by another program. The crop is saved; the caller sees the old file is left.
+            pass
+    return output_path, archived_path

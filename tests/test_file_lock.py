@@ -1,0 +1,149 @@
+import errno
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from threading import Event, Thread
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import file_lock
+from file_lock import hold, try_hold
+
+needs_flock = unittest.skipIf(file_lock.fcntl is None, "the system has no flock")
+
+
+class FileLockTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / ".lock"
+
+    def hold_in_thread(self):
+        """Take the lock in another thread; "taken" is set once it has it."""
+        taken = Event()
+
+        def run():
+            with hold(self.path):
+                taken.set()
+
+        thread = Thread(target=run, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        return taken
+
+    def test_two_threads_exclude_each_other(self):
+        with hold(self.path) as lock:
+            self.assertTrue(lock.proves_death)
+            taken = self.hold_in_thread()
+            self.assertFalse(taken.wait(0.2))
+        self.assertTrue(taken.wait(5))
+
+    def test_try_hold_tells_that_somebody_has_the_lock(self):
+        with hold(self.path):
+            self.assertIsNone(try_hold(self.path))
+            with try_hold(self.path.with_name(".other")) as other:
+                self.assertTrue(other.proves_death)
+
+    def test_lock_is_free_after_the_holder_and_its_file_is_gone(self):
+        for _ in range(2):
+            with try_hold(self.path):
+                self.assertTrue(self.path.exists())
+            self.assertFalse(self.path.exists())
+        with self.assertRaises(RuntimeError), hold(self.path):
+            raise RuntimeError("broken")
+        with try_hold(self.path) as lock:
+            self.assertTrue(lock.proves_death)
+
+    def test_missing_folder_is_an_error_and_leaves_nothing_locked(self):
+        path = self.path.parent / "missing" / ".lock"
+        with self.assertRaises(FileNotFoundError):
+            hold(path)
+        path.parent.mkdir()
+        with try_hold(path) as lock:
+            self.assertTrue(lock.proves_death)
+
+    def test_lock_of_a_killed_program_is_free_although_its_file_stays(self):
+        script = "import sys, file_lock\nwith file_lock.hold(sys.argv[1]):\n    print(flush=True)\n    sys.stdin.read()"
+        program = subprocess.Popen(
+            [sys.executable, "-B", "-c", script, str(self.path)],
+            cwd=Path(file_lock.__file__).parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        )
+        with program:
+            try:
+                program.stdout.readline()
+                self.assertIsNone(try_hold(self.path))
+            finally:
+                program.kill()
+        self.assertTrue(self.path.exists())
+        with try_hold(self.path) as lock:
+            self.assertTrue(lock.proves_death)
+
+    @needs_flock
+    def test_file_removed_by_the_former_holder_is_not_taken_for_the_lock(self):
+        with open(self.path, "wb") as other_program:
+            file_lock.fcntl.flock(other_program, file_lock.fcntl.LOCK_EX)
+            self.assertIsNone(try_hold(self.path))
+            waiting = Event()
+            flock = file_lock.fcntl.flock
+
+            def announced(*args):
+                waiting.set()
+                return flock(*args)
+
+            named = []
+
+            def run():
+                with hold(self.path):
+                    named.append(self.path.exists())
+
+            with patch("file_lock.fcntl.flock", side_effect=announced):
+                thread = Thread(target=run, daemon=True)
+                thread.start()
+                self.assertTrue(waiting.wait(5))
+                self.path.unlink()
+                other_program.close()
+                thread.join(5)
+        self.assertEqual(named, [True])
+
+    @needs_flock
+    def test_file_system_without_locks_keeps_only_threads_out_and_says_so(self):
+        refused = OSError(errno.ENOLCK, "No locks available")
+        with patch("file_lock.fcntl.flock", side_effect=refused):
+            with hold(self.path) as lock:
+                self.assertFalse(lock.proves_death)
+                self.assertIsNone(try_hold(self.path))
+                taken = self.hold_in_thread()
+                self.assertFalse(taken.wait(0.2))
+            self.assertTrue(taken.wait(5))
+            # The file may be in use by another program.
+            self.path.write_bytes(b"")
+            with hold(self.path):
+                pass
+            self.assertTrue(self.path.exists())
+
+    def test_the_calls_of_windows(self):
+        taken = OSError(errno.EACCES, "Permission denied")
+        gave_up = OSError(errno.EDEADLK, "Resource deadlock avoided")
+        refused = OSError(errno.EINVAL, "Invalid argument")
+        windows = SimpleNamespace(LK_NBLCK="try", LK_LOCK="wait", LK_UNLCK="unlock", locking=Mock())
+        with patch("file_lock.fcntl", None), patch("file_lock.msvcrt", windows):
+            for answers, call, proves_death, modes in (
+                ([None, None], hold, True, ["try", "unlock"]),
+                ([taken, gave_up, None, None], hold, True, ["try", "wait", "wait", "unlock"]),
+                ([refused], hold, False, ["try"]),
+            ):
+                with self.subTest(modes=modes):
+                    windows.locking = Mock(side_effect=answers)
+                    with call(self.path) as lock:
+                        self.assertEqual(lock.proves_death, proves_death)
+                    self.assertEqual([call.args[1] for call in windows.locking.mock_calls], modes)
+                    self.assertFalse(self.path.exists())
+            windows.locking = Mock(side_effect=[taken])
+            self.assertIsNone(try_hold(self.path))
+
+
+if __name__ == "__main__":
+    unittest.main()

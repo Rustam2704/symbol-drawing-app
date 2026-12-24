@@ -1,9 +1,12 @@
 import base64
+import errno
 import json
 import os
+import stat
 import sys
 import tempfile
 import unittest
+from contextlib import nullcontext
 from email.utils import formatdate
 from http.client import HTTPConnection, RemoteDisconnected
 from pathlib import Path
@@ -11,6 +14,7 @@ from threading import Event, Thread
 from unittest.mock import Mock, patch
 from urllib.parse import quote
 
+import file_lock
 import server
 import server_library
 from native_file_dialogs import DialogAbandoned
@@ -111,6 +115,32 @@ class ServerLibraryTests(unittest.TestCase):
             files = {"font": [{"character": "一", "name": "a.svg"}], "deleted": []}
             manifest.write_text(json.dumps({"characters": ["一"], "files": files}), encoding="utf-8")
             self.assertEqual([item["name"] for item in list_library_items(folder)], ["a.svg"])
+
+    @unittest.skipIf(os.name == "nt", "links and such rights are different on Windows")
+    def test_set_lists_only_its_own_font_folders_that_can_be_read(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / "set"
+            for path in (folder / "font", folder / "locked", Path(directory) / "outside"):
+                path.mkdir(parents=True)
+                (path / f"{path.name}.svg").write_bytes(b"content")
+            (folder / "linked").symlink_to(Path(directory) / "outside")
+            files = {name: [] for name in ("font", "linked", "locked")}
+            (folder / "manifest.json").write_text(
+                json.dumps({"characters": [], "files": files}), encoding="utf-8"
+            )
+            self.assertEqual(
+                [item["name"] for item in list_library_items(folder)], ["font.svg", "locked.svg"]
+            )
+
+            if os.geteuid() == 0:
+                self.skipTest("nothing is unreadable for root")
+            (folder / "locked").chmod(0)
+            with patch("sys.stderr"):
+                self.assertEqual([item["name"] for item in list_library_items(folder)], ["font.svg"])
+                # A folder that is no set has nothing else to show and says why.
+                with self.assertRaises(PermissionError):
+                    list_library_items(folder / "locked")
+            (folder / "locked").chmod(0o700)
 
     def test_archive_folder_opened_itself_lists_its_files(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -238,8 +268,7 @@ class ServerLibraryTests(unittest.TestCase):
             self.assertEqual([path.name for path in folder.iterdir()], ["symbol.png"])
 
     def test_crop_that_cannot_be_put_in_place_leaves_no_copies(self):
-        replace = os.replace
-        for name, blocked in (("symbol.png", "symbol.png"), ("symbol.svg", "symbol.png")):
+        for name, call in (("symbol.png", os.replace), ("symbol.svg", os.link)):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
                 folder = Path(directory)
                 image = folder / name
@@ -249,11 +278,11 @@ class ServerLibraryTests(unittest.TestCase):
                 (archive / name).write_bytes(b"an earlier original")
 
                 def refuse(source, target):
-                    if Path(target) == folder / blocked:
+                    if Path(target) == folder / "symbol.png":
                         raise PermissionError("in use")
-                    return replace(source, target)
+                    return call(source, target)
 
-                with patch("server_library.os.replace", side_effect=refuse):
+                with patch(f"server_library.os.{call.__name__}", side_effect=refuse):
                     for _ in range(2):
                         with self.assertRaisesRegex(PermissionError, "in use"):
                             save_cropped_image(folder, image, "image/png", b"cropped")
@@ -342,9 +371,206 @@ class ServerLibraryTests(unittest.TestCase):
             archive = folder / ARCHIVE_FOLDER
             archive.mkdir()
             (archive / f".crop-{'0' * 32}.tmp").write_bytes(b"half a pic")
-            (archive / ".mine.tmp").write_bytes(b"not made by a crop")
+            (archive / ".crop-lock").write_bytes(b"")
+            (folder / f".cropped-{'0' * 32}.tmp").write_bytes(b"half a pic")
+            for place in (folder, archive):
+                (place / ".mine.tmp").write_bytes(b"not made by a crop")
             save_cropped_image(folder, image, "image/png", b"cropped")
             self.assertEqual(names_in(archive), [".mine.tmp", "symbol.png"])
+            self.assertEqual(names_in(folder), [".mine.tmp", ARCHIVE_FOLDER, "symbol.png"])
+
+    def test_crop_in_an_archive_leaves_the_unfinished_copies_of_the_folder_above(self):
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / ARCHIVE_FOLDER
+            archive.mkdir()
+            (archive / "symbol.png").write_bytes(b"original")
+            # Belongs to the lock in this folder, which a crop of its own pictures does not take.
+            copy = archive / f".crop-{'0' * 32}.tmp"
+            copy.write_bytes(b"half an original")
+            save_cropped_image(archive, archive / "symbol.png", "image/png", b"cropped")
+            self.assertTrue(copy.exists())
+
+    @unittest.skipIf(file_lock.fcntl is None, "the system has no flock")
+    def test_crop_waits_for_another_program_and_keeps_its_unfinished_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            image = folder / "symbol.png"
+            image.write_bytes(b"original")
+            archive = folder / ARCHIVE_FOLDER
+            archive.mkdir()
+            unfinished = (archive / f".crop-{'0' * 32}.tmp", folder / f".cropped-{'0' * 32}.tmp")
+            for path in unfinished:
+                path.write_bytes(b"being written")
+
+            crop = Thread(target=save_cropped_image, args=(folder, image, "image/png", b"cropped"))
+            with open(archive / ".crop-lock", "wb") as other_program:
+                file_lock.fcntl.flock(other_program, file_lock.fcntl.LOCK_EX)
+                crop.start()
+                crop.join(0.3)
+                self.assertTrue(crop.is_alive())
+                self.assertEqual([path.exists() for path in unfinished], [True, True])
+                self.assertEqual(image.read_bytes(), b"original")
+                for path in unfinished:
+                    path.unlink()
+            crop.join(5)
+            self.assertEqual(image.read_bytes(), b"cropped")
+
+            # Where the system has no locks, nobody can tell whether the other program is alive.
+            for path in unfinished:
+                path.write_bytes(b"being written")
+            refused = OSError(errno.ENOLCK, "No locks available")
+            with patch("file_lock.fcntl.flock", side_effect=refused):
+                save_cropped_image(folder, image, "image/png", b"cropped again")
+            self.assertEqual(image.read_bytes(), b"cropped again")
+            self.assertEqual([path.exists() for path in unfinished], [True, True])
+
+    def test_original_stays_in_the_archive_unless_it_is_surely_in_its_place(self):
+        replace = os.replace
+
+        def replaced(source, target):
+            replace(source, target)
+            raise OSError(errno.EIO, "Input/output error")
+
+        def lost(_source, target):
+            os.unlink(target)
+            raise OSError(errno.EIO, "Input/output error")
+
+        for answer, left in ((replaced, [ARCHIVE_FOLDER, "symbol.png"]), (lost, [ARCHIVE_FOLDER])):
+            with self.subTest(answer=answer.__name__), tempfile.TemporaryDirectory() as directory:
+                folder = Path(directory)
+                image = folder / "symbol.png"
+                image.write_bytes(b"original")
+                with patch("server_library.os.replace", side_effect=answer):
+                    with self.assertRaisesRegex(OSError, "Input/output error"):
+                        save_cropped_image(folder, image, "image/png", b"replaced")
+                self.assertEqual(names_in(folder), left)
+                self.assertEqual(names_in(folder / ARCHIVE_FOLDER), ["symbol.png"])
+                self.assertEqual((folder / ARCHIVE_FOLDER / "symbol.png").read_bytes(), b"original")
+
+    @unittest.skipIf(os.name == "nt", "links need special rights on Windows")
+    def test_archive_may_lie_on_another_disk(self):
+        other_disk = "/dev/shm" if os.access("/dev/shm", os.W_OK) else None
+
+        def within_one_folder(call):
+            # The same refusal where there is no other disk to try it on.
+            def run(source, target):
+                if Path(source).parent != Path(target).parent:
+                    raise OSError(errno.EXDEV, "Invalid cross-device link")
+                return call(source, target)
+            return run
+
+        for name in ("symbol.png", "symbol.svg"):
+            with (
+                self.subTest(name=name),
+                tempfile.TemporaryDirectory() as directory,
+                tempfile.TemporaryDirectory(dir=other_disk) as elsewhere,
+                patch("server_library.os.link", within_one_folder(os.link)),
+                patch("server_library.os.replace", within_one_folder(os.replace)),
+            ):
+                folder, archive = Path(directory), Path(elsewhere)
+                (folder / ARCHIVE_FOLDER).symlink_to(archive)
+                (folder / name).write_bytes(b"original")
+                output, archived = save_cropped_image(folder, folder / name, "image/png", b"cropped")
+                self.assertEqual(output.read_bytes(), b"cropped")
+                self.assertEqual(archived.read_bytes(), b"original")
+                self.assertEqual(names_in(folder), [ARCHIVE_FOLDER, "symbol.png"])
+                self.assertEqual(names_in(archive), [name])
+
+    def test_no_name_the_user_sees_ever_belongs_to_an_empty_file(self):
+        for name in ("symbol.png", "symbol.svg"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                folder = Path(directory)
+                (folder / name).write_bytes(b"original")
+                empty = []
+
+                def look():
+                    # What a server killed at this moment would leave.
+                    for place in (folder, folder / ARCHIVE_FOLDER):
+                        empty.extend(
+                            path.name for path in place.glob("[!.]*")
+                            if path.is_file() and not path.stat().st_size
+                        )
+
+                def watched(call):
+                    def run(*args, **kwargs):
+                        look()
+                        try:
+                            return call(*args, **kwargs)
+                        finally:
+                            look()
+                    return run
+
+                with (
+                    patch("os.link", watched(os.link)),
+                    patch("os.replace", watched(os.replace)),
+                    patch("os.unlink", watched(os.unlink)),
+                ):
+                    save_cropped_image(folder, folder / name, "image/png", b"cropped")
+                self.assertEqual(empty, [])
+
+    def test_new_names_without_hard_links_and_with_a_false_answer(self):
+        link = os.link
+
+        def refuse(_source, _target):
+            raise OSError(errno.EPERM, "Operation not permitted")
+
+        def linked_but(error):
+            def run(source, target):
+                link(source, target)
+                raise error
+            return run
+
+        answers = (
+            refuse,
+            linked_but(FileExistsError(errno.EEXIST, "File exists")),
+            linked_but(OSError(errno.EIO, "Input/output error")),
+        )
+        for answer in answers:
+            with self.subTest(answer=answer), tempfile.TemporaryDirectory() as directory:
+                folder = Path(directory)
+                (folder / "symbol.svg").write_bytes(b"original")
+                (folder / "symbol.png").write_bytes(b"neighbour")
+                with patch("server_library.os.link", side_effect=answer):
+                    output, archived = save_cropped_image(
+                        folder, folder / "symbol.svg", "image/png", b"cropped"
+                    )
+                self.assertEqual((output.name, output.read_bytes()), ("symbol.2.png", b"cropped"))
+                self.assertEqual(archived.read_bytes(), b"original")
+                self.assertEqual((folder / "symbol.png").read_bytes(), b"neighbour")
+                self.assertEqual(names_in(folder), [ARCHIVE_FOLDER, "symbol.2.png", "symbol.png"])
+                self.assertEqual(names_in(folder / ARCHIVE_FOLDER), ["symbol.svg"])
+
+    def test_crop_of_a_read_only_picture_leaves_no_unfinished_files(self):
+        unlink = os.unlink
+
+        def unlink_as_windows(path, *args, **kwargs):
+            if not os.stat(path).st_mode & stat.S_IWRITE:
+                raise PermissionError(errno.EACCES, "Access is denied", str(path))
+            return unlink(path, *args, **kwargs)
+
+        busy = PermissionError("in use")
+        for name, left, broken in (
+            ("symbol.svg", ["symbol.png", "symbol.svg"], nullcontext()),
+            ("symbol.png", ["symbol.png"], patch("server_library.os.replace", side_effect=busy)),
+        ):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                folder = Path(directory)
+                image = folder / name
+                image.write_bytes(b"original")
+                image.chmod(0o444)
+                with patch("os.unlink", side_effect=unlink_as_windows), broken:
+                    if name == "symbol.png":
+                        with self.assertRaisesRegex(PermissionError, "in use"):
+                            save_cropped_image(folder, image, "image/png", b"cropped")
+                    else:
+                        saved = save_cropped_image(folder, image, "image/png", b"cropped")
+                        left = [ARCHIVE_FOLDER, *left]
+                        self.assertEqual([path.stat().st_mode & 0o222 for path in saved], [0, 0])
+                self.assertEqual(names_in(folder), left)
+                self.assertEqual(image.read_bytes(), b"original")
+                for path in folder.rglob("*"):
+                    # The real Windows would not let the folder of the test be removed either.
+                    path.chmod(0o700)
 
 
 class ServerTests(unittest.TestCase):

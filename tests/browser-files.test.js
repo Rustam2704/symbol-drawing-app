@@ -274,7 +274,9 @@ test("a browser that only reads folders lists the top level and refuses a crop",
 });
 
 test("a foreign manifest does not turn a folder into a set", async () => {
-  for (const manifest of ['{"name": "extension"}', '{"characters": [], "files": ["a"]}', "not JSON", "null"]) {
+  const paths = ["../x", "..", "/abs", "a/b", "a\\b", ".", "", "C:", ".. "];
+  const foreign = ['{"name": "extension"}', '{"characters": [], "files": ["a"]}', "not JSON", "null"];
+  for (const manifest of [...foreign, ...paths.map((path) => setManifest("node_modules", path))]) {
     const project = memoryDirectory("project", { "manifest.json": manifest, "icon.png": "icon" });
     (await project.getDirectoryHandle("node_modules", { create: true })).put("logo.png", "logo");
     const { items } = await openFolder(project);

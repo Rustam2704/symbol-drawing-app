@@ -1,3 +1,4 @@
+import errno
 import json
 import re
 import shutil
@@ -6,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import file_lock
 import symbol_library
 
 
@@ -86,6 +88,26 @@ class StudySetTests(unittest.TestCase):
                     path.write_bytes(foreign)
                 self.assertIsNone(symbol_library.read_study_set(folder))
 
+    def test_a_manifest_that_names_paths_makes_no_set(self):
+        folder = self.sets / "Lesson"
+        folder.mkdir(parents=True)
+        for font, is_set in (
+            ("font", True), ("my.font 2", True),
+            ("../x", False), ("..", False), ("/abs", False), ("a/b", False), ("a\\b", False),
+            (".", False), ("", False), ("C:", False), (".. ", False),
+        ):
+            with self.subTest(font=font):
+                manifest = {"characters": [], "files": {"other": [], font: []}}
+                (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+                self.assertEqual(symbol_library.read_study_set(folder), manifest if is_set else None)
+
+    def test_pictures_behind_a_link_do_not_belong_to_the_set(self):
+        folder, _ = self.generate("你")
+        outside = self.sets.with_name("outside")
+        (folder / "makemeahanzi").rename(outside)
+        (folder / "makemeahanzi").symlink_to(outside)
+        self.assertEqual(symbol_library.describe_study_set(folder)["characters"], [])
+
     def test_broken_sets_do_not_hide_the_others(self):
         folder, _ = self.generate("你")
         (self.sets / "dangling").mkdir()
@@ -100,8 +122,49 @@ class StudySetTests(unittest.TestCase):
         symbol_library.discard_unfinished_sets()
         self.generate("你")
         (self.sets / ".building-abc" / "makemeahanzi").mkdir(parents=True)
+        (self.sets / ".building-abc.lock").write_bytes(b"")
+        # Killed before the folder was made or after the finished set got its name.
+        (self.sets / ".building-def.lock").write_bytes(b"")
         symbol_library.discard_unfinished_sets()
         symbol_library.discard_unfinished_sets()
+        self.assertEqual([path.name for path in self.sets.iterdir()], ["Lesson"])
+
+    @unittest.skipIf(file_lock.fcntl is None, "the system has no flock")
+    def test_set_that_another_program_is_building_is_not_discarded(self):
+        picture = self.sets / ".building-abc" / "makemeahanzi" / "001.svg"
+        picture.parent.mkdir(parents=True)
+        picture.write_bytes(b"<svg/>")
+        with open(self.sets / ".building-abc.lock", "wb") as other_program:
+            file_lock.fcntl.flock(other_program, file_lock.fcntl.LOCK_EX)
+            symbol_library.discard_unfinished_sets()
+            self.assertTrue(picture.exists())
+
+        # Where the system has no locks, nobody can tell whether the other program is alive.
+        refused = OSError(errno.ENOLCK, "No locks available")
+        with patch("file_lock.fcntl.flock", side_effect=refused):
+            symbol_library.discard_unfinished_sets()
+        self.assertTrue(picture.exists())
+
+        symbol_library.discard_unfinished_sets()
+        self.assertEqual(list(self.sets.iterdir()), [])
+
+    def test_builder_holds_the_lock_until_the_set_has_its_name(self):
+        steps = []
+
+        def during(step):
+            def run(*args):
+                symbol_library.discard_unfinished_sets()
+                steps.append(step.__name__)
+                return step(*args)
+            return run
+
+        with (
+            patch("symbol_library._copy_picture", during(symbol_library._copy_picture)),
+            patch("symbol_library.publish_set_folder", during(symbol_library.publish_set_folder)),
+        ):
+            folder, _ = self.generate("你")
+        self.assertEqual(steps, ["_copy_picture", "publish_set_folder"])
+        self.assertTrue((folder / "makemeahanzi" / "001-你-U+04F60.svg").is_file())
         self.assertEqual([path.name for path in self.sets.iterdir()], ["Lesson"])
 
     def test_sets_behind_a_link_are_opened_by_either_path(self):

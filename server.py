@@ -461,7 +461,8 @@ def main():
             f"The drawing app is probably running already: http://127.0.0.1:{PORT}"
         )
     with server:
-        # Only once the port is taken: another server may be building a set this very moment.
+        # Before anything is served. A set that another server is building right now is safe:
+        # its builder holds the lock of its folder.
         discard_unfinished_sets()
         print(f"Drawing app server: http://127.0.0.1:{PORT}", flush=True)
         try:

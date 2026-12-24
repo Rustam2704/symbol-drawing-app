@@ -14,8 +14,10 @@ export function isSupportedFile(file) {
 
 // The folders of a set, read from its manifest. A manifest.json that this program did not write
 // (other programs use the same name) or that cannot be read names none: the folder is an ordinary one.
+// What makes a set is written down at read_study_set in symbol_library.py; this is the same rule.
 async function setFontFolders(getManifest) {
   const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+  const isPlainName = (name) => /^(?![. ]*$)[^/\\:\0]+$/.test(name);
   let manifest;
   try {
     manifest = JSON.parse(await (await getManifest()).text());
@@ -25,7 +27,7 @@ async function setFontFolders(getManifest) {
   const isSet = isObject(manifest)
     && Array.isArray(manifest.characters)
     && isObject(manifest.files)
-    && Object.values(manifest.files).every(Array.isArray);
+    && Object.entries(manifest.files).every(([name, entries]) => isPlainName(name) && Array.isArray(entries));
   return isSet ? Object.keys(manifest.files).filter((name) => name !== ARCHIVE_FOLDER) : [];
 }
 

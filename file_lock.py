@@ -1,0 +1,159 @@
+"""A lock between threads and programs that cannot stay behind a dead holder.
+
+The operating system owns the lock and takes it back when the holder ends, however it ends.
+The lock file is only the thing that is locked: a file left by a killed program is not a lock.
+The holder removes the file when it is done.
+"""
+
+import errno
+import os
+import threading
+import weakref
+from contextlib import suppress
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
+
+# One lock of this process for every lock file, as long as anybody uses it. It is all there is
+# where the file system refuses locks.
+_thread_locks = weakref.WeakValueDictionary()
+_thread_locks_access = threading.Lock()
+
+
+def hold(path):
+    """Take the lock of the file "path", made if missing, and wait while somebody has it.
+
+    Use as "with hold(path) as lock". Where the file system refuses locks, only the threads of
+    this process are kept out: lock.proves_death is false then, another program may be at work
+    right now, and the caller must not remove anything it did not make itself.
+    """
+    return _take(path, wait=True)
+
+
+def try_hold(path):
+    """The same without waiting: None when somebody has the lock."""
+    try:
+        return _take(path, wait=False)
+    except BlockingIOError:
+        return None
+
+
+class HeldLock:
+    def __init__(self, path, descriptor, thread_lock, is_new, proves_death):
+        self._path = path
+        self._descriptor = descriptor
+        self._thread_lock = thread_lock
+        self._is_new = is_new
+        # True: whoever had this lock before has released it or is dead.
+        self.proves_death = proves_death
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_error):
+        try:
+            if fcntl:
+                # Removed while still locked: afterwards it could be the lock of the next holder.
+                self._remove_file()
+                os.close(self._descriptor)
+            else:
+                # Windows removes no open file, so here the next holder's file is safe by itself.
+                if self.proves_death:
+                    msvcrt.locking(self._descriptor, msvcrt.LK_UNLCK, 1)
+                os.close(self._descriptor)
+                self._remove_file()
+        finally:
+            self._thread_lock.release()
+
+    def _remove_file(self):
+        if self.proves_death or self._is_new:
+            # A file that has to stay does no harm: it is not a lock.
+            with suppress(OSError):
+                os.unlink(self._path)
+
+
+def _take(path, wait):
+    thread_lock = _thread_lock(path)
+    if not thread_lock.acquire(blocking=wait):
+        raise BlockingIOError(errno.EAGAIN, "The lock is taken", str(path))
+    try:
+        while True:
+            descriptor, is_new = _open(path)
+            try:
+                is_locked = _lock_descriptor(descriptor, wait)
+                if not is_locked or _is_still_named(descriptor, path):
+                    return HeldLock(path, descriptor, thread_lock, is_new, is_locked)
+            except BaseException:
+                os.close(descriptor)
+                raise
+            # The former holder removed the file while this one waited for it.
+            os.close(descriptor)
+    except BaseException:
+        thread_lock.release()
+        raise
+
+
+def _thread_lock(path):
+    # Found out before the common lock is taken: a disk that hangs must not stop the others.
+    key = os.path.normcase(os.path.realpath(path))
+    with _thread_locks_access:
+        lock = _thread_locks.get(key)
+        if lock is None:
+            lock = _thread_locks[key] = threading.Lock()
+        return lock
+
+
+def _open(path):
+    """Return the descriptor of the lock file and whether this call has made the file."""
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        return os.open(path, flags | os.O_EXCL, 0o666), True
+    except FileExistsError:
+        return os.open(path, flags, 0o666), False
+
+
+def _is_still_named(descriptor, path):
+    if not fcntl:
+        # Windows removes no open file.
+        return True
+    try:
+        return os.path.samestat(os.fstat(descriptor), os.lstat(path))
+    except FileNotFoundError:
+        return False
+
+
+def _lock_descriptor(descriptor, wait):
+    """Return False when the file system refuses locks; BlockingIOError when the lock is taken."""
+    if fcntl:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise
+        except OSError:
+            return False
+        return True
+    if msvcrt:
+        return _lock_descriptor_on_windows(descriptor, wait)
+    return False
+
+
+def _lock_descriptor_on_windows(descriptor, wait):
+    # The first try does not wait: only its error tells a taken lock from a refused one.
+    mode = msvcrt.LK_NBLCK
+    while True:
+        try:
+            msvcrt.locking(descriptor, mode, 1)
+            return True
+        except OSError as error:
+            # EDEADLK: LK_LOCK, the call that waits, gives up after ten seconds.
+            if error.errno not in {errno.EACCES, errno.EDEADLK}:
+                return False
+            if not wait:
+                raise BlockingIOError(errno.EAGAIN, "The lock is taken") from error
+        mode = msvcrt.LK_LOCK

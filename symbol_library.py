@@ -8,6 +8,8 @@ import unicodedata
 from pathlib import Path
 from uuid import uuid4
 
+from file_lock import hold, try_hold
+
 
 ROOT = Path(__file__).resolve().parent
 REFERENCES = ROOT / "references"
@@ -37,6 +39,10 @@ FONT_SOURCES = {
 _indexes = {}
 _missing_glyphs = {}
 _windows_reserved = re.compile(r"[<>:\"/\\|?*\x00-\x1f]")
+# The name of one folder and never a path, on any system: "C:" leads to another drive, and
+# Windows drops dots and spaces at the end of a name.
+_plain_name = re.compile(r"(?![. ]*\Z)[^/\\:\x00]+")
+_building_prefix = ".building-"
 
 
 # The one definition of a Chinese character. generate.js counts by a copy of these ranges.
@@ -108,6 +114,15 @@ def publish_set_folder(building, base):
                 continue
             raise
         return candidate, manifest
+
+
+def _builder_lock(building):
+    """The lock file of the program that builds this set.
+
+    It lies beside the folder, not inside: so it can be locked before the folder exists and
+    until the finished folder has its final name, and nothing of it gets into the set.
+    """
+    return building.with_name(f"{building.name}.lock")
 
 
 def _build_line_index(path):
@@ -265,9 +280,6 @@ def generate_study_set(name, raw_text, requested_fonts):
 
     base = safe_set_name(name)
     STUDY_SETS.mkdir(parents=True, exist_ok=True)
-    # Built under a hidden name: a set interrupted half-way never appears among the others.
-    building = STUDY_SETS / f".building-{uuid4().hex}"
-    building.mkdir()
     manifest = {
         "name": base,
         "sourceName": base,
@@ -279,16 +291,24 @@ def generate_study_set(name, raw_text, requested_fonts):
         "dropped": dropped,
     }
 
+    # Built under a hidden name: a set interrupted half-way never appears among the others.
+    building = STUDY_SETS / f"{_building_prefix}{uuid4().hex}"
+    with hold(_builder_lock(building)):
+        return _build_study_set(building, base, manifest)
+
+
+def _build_study_set(building, base, manifest):
     # One date for the whole set: sorted by date it still follows the text.
     made_at = int(time.time())
 
+    building.mkdir()
     try:
-        for font_key in fonts:
+        for font_key in manifest["fonts"]:
             font_folder = building / font_key
             font_folder.mkdir()
             entries = []
             missing = []
-            for index, character in enumerate(characters, start=1):
+            for index, character in enumerate(manifest["characters"], start=1):
                 source = _source_for(font_key, character)
                 if source is None:
                     missing.append(character)
@@ -313,8 +333,9 @@ def generate_study_set(name, raw_text, requested_fonts):
 
 def _symbol_picture_exists(folder, name):
     path = folder / name
-    # A crop turns an SVG symbol into a PNG of the same name.
-    return bool(name) and (path.is_file() or path.with_suffix(".png").is_file())
+    # A crop turns an SVG symbol into a PNG of the same name. In a folder that cannot be read
+    # nothing exists; the methods of Path raise an error there before Python 3.14.
+    return bool(name) and (os.path.isfile(path) or os.path.isfile(path.with_suffix(".png")))
 
 
 def read_study_set(folder):
@@ -322,8 +343,9 @@ def read_study_set(folder):
 
     The rule: folder/manifest.json is an ordinary file with readable UTF-8 JSON (a byte order
     mark is allowed), its top value is an object, "characters" is a list, and "files" is an
-    object (font key -> list) whose every value is a list. The mere presence of a
-    manifest.json says nothing.
+    object (font key -> list) whose every value is a list and whose every key is the plain name
+    of one folder: more than dots and spaces, without "/", "\\", ":" and NUL. The mere presence
+    of a manifest.json says nothing. web/browser-files.js follows the same rule.
     """
     path = Path(folder) / "manifest.json"
     try:
@@ -336,22 +358,40 @@ def read_study_set(folder):
     if not isinstance(manifest, dict) or not isinstance(manifest.get("characters"), list):
         return None
     files = manifest.get("files")
-    if not isinstance(files, dict) or not all(isinstance(entries, list) for entries in files.values()):
+    if not isinstance(files, dict) or not all(
+        _plain_name.fullmatch(font) and isinstance(entries, list) for font, entries in files.items()
+    ):
         return None
     return manifest
 
 
-def discard_unfinished_sets():
-    """Remove the folders of sets that a killed server left half built.
+def set_font_folders(folder, manifest):
+    """Return font key -> folder with its pictures, for the folders that lie in the set itself.
 
-    Only for the start of the server, once the port is its own and before anything is served.
+    One may be deleted; a link would show, and let a crop change, pictures outside the set.
     """
-    for folder in STUDY_SETS.glob(".building-*"):
+    paths = {font: Path(folder) / font for font in manifest["files"]}
+    return {font: path for font, path in paths.items() if path.is_dir() and not path.is_symlink()}
+
+
+def discard_unfinished_sets():
+    """Remove what killed servers have left of the sets they were building.
+
+    A set whose lock is taken is being built by another server right now.
+    """
+    unfinished = {path.name.removesuffix(".lock") for path in STUDY_SETS.glob(f"{_building_prefix}*")}
+    for name in sorted(unfinished):
+        building = STUDY_SETS / name
         try:
-            shutil.rmtree(folder)
+            lock = try_hold(_builder_lock(building))
+            if lock is None:
+                continue
+            with lock:
+                if lock.proves_death and os.path.lexists(building):
+                    shutil.rmtree(building)
         except OSError as error:
             # Leftover files are no reason not to start.
-            print(f"Cannot remove the unfinished set {folder}: {error}", file=sys.stderr)
+            print(f"Cannot remove the unfinished set {building}: {error}", file=sys.stderr)
 
 
 def describe_study_set(folder):
@@ -361,9 +401,9 @@ def describe_study_set(folder):
         raise ValueError(f"Not a study set: {folder}")
     pictured = {
         entry["character"]
-        for font, entries in manifest["files"].items()
-        for entry in entries
-        if _symbol_picture_exists(folder / font, entry["name"])
+        for font, font_folder in set_font_folders(folder, manifest).items()
+        for entry in manifest["files"][font]
+        if _symbol_picture_exists(font_folder, entry["name"])
     }
     description = {
         # The folder's own name: a copied set keeps the manifest of the one it was copied from.
