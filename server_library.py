@@ -1,6 +1,5 @@
 import base64
 import errno
-import mimetypes
 import os
 import re
 import shutil
@@ -18,8 +17,22 @@ from symbol_library import flush_folder, read_study_set, set_font_folders
 
 ROOT = Path(__file__).resolve().parent
 IMAGES_DIR = ROOT / "images"
-IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".ico", ".avif", ".gif", ".svg"}
-LIBRARY_EXTENSIONS = IMAGE_EXTENSIONS | {".pdf"}
+# What a browser is told about each kind of file a list may hold. Fixed here for two reasons: a file
+# name is not an address (`mimetypes.guess_type` reads "trad: 龍 #2.svg" as one and finds no type), and
+# Windows takes its types from the registry, where other programs change them.
+FILE_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".ico": "image/vnd.microsoft.icon",
+    ".avif": "image/avif",
+    ".gif": "image/gif",
+    ".svg": "image/svg+xml",
+    ".pdf": "application/pdf",
+}
+LIBRARY_EXTENSIONS = set(FILE_TYPES)
+IMAGE_EXTENSIONS = LIBRARY_EXTENSIONS - {".pdf"}
 ARCHIVE_FOLDER = "crop-originals-signs-app"
 
 # In the archive folder. One crop at a time for each archive, whatever program makes it: a crop
@@ -104,16 +117,19 @@ def file_url(folder, name):
     return f"/api/file?dir={quote(str(folder))}&name={quote(name)}"
 
 
+def type_of(name):
+    return FILE_TYPES.get(Path(name).suffix.lower(), "application/octet-stream")
+
+
 def make_item(path):
     folder = path.parent.resolve()
     stat = path.stat()
-    mime_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
     return {
         "name": path.name,
         "folder": str(folder),
         "url": file_url(folder, path.name),
         "type": "pdf" if path.suffix.lower() == ".pdf" else "image",
-        "mime": mime_type,
+        "mime": type_of(path.name),
         "mtime": stat.st_mtime,
         "ctime": stat.st_ctime,
         "size": stat.st_size,

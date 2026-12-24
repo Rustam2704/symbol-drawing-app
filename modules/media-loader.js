@@ -1,5 +1,16 @@
 const SVG_LONG_SIDE = 1024;
 
+// CSS pixels in each unit that stands by itself (CSS Values: 1in = 96px = 2.54cm = 72pt = 6pc, 1Q = 1/4 mm).
+const PIXELS_PER_UNIT = new Map([
+  ["", 1], ["px", 1], ["in", 96], ["cm", 96 / 2.54], ["mm", 96 / 25.4], ["q", 96 / 101.6], ["pt", 96 / 72], ["pc", 16],
+]);
+
+// A side of a drawing in pixels. A share of the place it is put in (%) or of a letter (em) is no size.
+export function svgLengthInPixels(text) {
+  const match = /^\s*(\d+\.?\d*(?:e[+-]?\d+)?|\.\d+(?:e[+-]?\d+)?)\s*([a-z]*)\s*$/i.exec(text);
+  return match ? Number(match[1]) * (PIXELS_PER_UNIT.get(match[2].toLowerCase()) ?? NaN) : NaN;
+}
+
 export function createMediaLoader({
   ImageClass = globalThis.Image,
   FileReaderClass = globalThis.FileReader,
@@ -45,10 +56,7 @@ export function createMediaLoader({
     if (root?.localName !== "svg") throw new Error("Could not load image.");
     const viewBox = (root.getAttribute("viewBox") || "").trim().split(/[\s,]+/).map(Number);
     const hasViewBox = viewBox.length === 4 && viewBox[2] > 0 && viewBox[3] > 0;
-    const ownSize = ["width", "height"].map((name) => {
-      const value = root.getAttribute(name) || "";
-      return value.endsWith("%") ? NaN : parseFloat(value);
-    });
+    const ownSize = ["width", "height"].map((name) => svgLengthInPixels(root.getAttribute(name) || ""));
     const [width, height] = ownSize.every((side) => side > 0)
       ? ownSize
       : (hasViewBox ? [viewBox[2], viewBox[3]] : [300, 150]);

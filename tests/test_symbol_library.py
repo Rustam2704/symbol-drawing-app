@@ -44,6 +44,17 @@ class StudySetTests(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in self.sets.iterdir()), ["Lesson", "Lesson-2"])
         self.assertEqual((first / "makemeahanzi" / "001-你-U+04F60.svg").read_bytes(), b"<svg/>")
 
+    def test_pictures_of_a_long_text_sort_by_name_in_the_order_of_the_text(self):
+        characters = [chr(0x4E00 + offset) for offset in range(1001)]
+        for character in characters:
+            (self.pictures / f"{ord(character)}-still.svg").write_bytes(b"<svg/>")
+        folder, manifest = self.generate("".join(characters))
+        names = [entry["name"] for entry in manifest["files"]["makemeahanzi"]]
+        self.assertEqual(names[0], "0001-一-U+04E00.svg")
+        self.assertEqual(names[-1], f"1001-{characters[-1]}-U+{ord(characters[-1]):05X}.svg")
+        self.assertEqual(sorted(names, key=str.casefold), names)
+        self.assertEqual(sorted(path.name for path in (folder / "makemeahanzi").iterdir()), names)
+
     def test_characters_without_a_picture_are_reported_and_not_listed(self):
         _, manifest = self.generate("你好, 你")
         self.assertEqual(manifest["characters"], ["你", "好"])

@@ -420,13 +420,15 @@ def _build_study_set(building, base, manifest):
             font_folder.mkdir()
             entries = []
             missing = []
+            # The list of a folder is sorted by name, and the names carry the order of the text.
+            digits = max(3, len(str(len(manifest["characters"]))))
             for index, character in enumerate(manifest["characters"], start=1):
                 source = _source_for(font_key, character)
                 if source is None:
                     missing.append(character)
                     continue
                 extension = source.suffix.lower()
-                filename = f"{index:03d}-{character}-U+{ord(character):05X}{extension}"
+                filename = f"{index:0{digits}d}-{character}-U+{ord(character):05X}{extension}"
                 _copy_picture(source, font_folder / filename, made_at)
                 entries.append({"character": character, "name": filename})
             manifest["files"][font_key] = entries

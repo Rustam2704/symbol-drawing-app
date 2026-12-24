@@ -51,6 +51,25 @@ test("undo works in a Cyrillic layout and leaves Ctrl+Shift+Z alone", () => {
   assert.equal(redoEvent.prevented, false);
 });
 
+test("a key of a shortcut with other modifiers is left to the browser", () => {
+  const { actions, handler } = createHarness();
+  const chords = [
+    keyboardEvent("Delete", { ctrlKey: true, shiftKey: true }),
+    keyboardEvent("Delete", { shiftKey: true }),
+    keyboardEvent("Delete", { ctrlKey: true }),
+    keyboardEvent("Backspace", { ctrlKey: true }),
+    keyboardEvent("Backspace", { altKey: true }),
+    keyboardEvent("Backspace", { metaKey: true }),
+    keyboardEvent("z", { code: "KeyZ", ctrlKey: true, altKey: true }),
+    keyboardEvent("z", { code: "KeyZ" }),
+  ];
+  chords.forEach(handler);
+  assert.deepEqual(actions, []);
+  assert.deepEqual(chords.map((event) => event.prevented), chords.map(() => false));
+  handler(keyboardEvent("z", { code: "KeyZ", metaKey: true }));
+  assert.deepEqual(actions, ["undo"]);
+});
+
 test("keyboard shortcuts ignore editing and repeated events", () => {
   const { actions, handler } = createHarness();
   handler(keyboardEvent("Delete", { target: { tagName: "INPUT", type: "text" } }));

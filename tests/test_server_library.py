@@ -99,6 +99,14 @@ class ServerLibraryTests(unittest.TestCase):
             self.assertEqual(len(second.name), 255)
             self.assertTrue(second.name.endswith(".2.png"))
 
+    def test_type_of_a_file_comes_from_its_extension_whatever_the_name_looks_like(self):
+        for name in ("trad: 龍 #2.svg", "data:x.SVG", "a?b=c.svg", "http://x/y.svg"):
+            self.assertEqual(server_library.type_of(name), "image/svg+xml", name)
+        self.assertEqual(server_library.type_of("page 1.PDF"), "application/pdf")
+        self.assertEqual(server_library.type_of("notes.txt"), "application/octet-stream")
+        self.assertEqual(server_library.type_of(".png"), "application/octet-stream")
+        self.assertEqual(set(server_library.FILE_TYPES), server_library.LIBRARY_EXTENSIONS)
+
     def test_make_item_describes_images_and_pdfs(self):
         with tempfile.TemporaryDirectory() as directory:
             image = Path(directory) / "你 好.png"

@@ -1,7 +1,6 @@
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 import json
-import mimetypes
 import os
 import shutil
 import subprocess
@@ -25,6 +24,7 @@ from server_library import (
     resolve_named_file,
     resolve_selected_library_file,
     save_cropped_image,
+    type_of,
     version_of,
 )
 from symbol_library import (
@@ -348,7 +348,7 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
                 return
             self.content_policy = file_policy(file_path)
             self.send_response(200)
-            self.send_header("Content-Type", mimetypes.guess_type(file_path.name)[0] or "application/octet-stream")
+            self.send_header("Content-Type", type_of(file_path.name))
             self.send_header("Cache-Control", "private, max-age=31536000" if version else "no-cache")
             self.send_header("Content-Length", str(status.st_size))
             self.end_headers()
