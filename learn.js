@@ -304,13 +304,18 @@ async function loadSets() {
     return;
   }
   for (const set of sets) setSelect.add(new Option(`${set.name} · ${set.characters.length}`, set.name));
-  const requested = new URLSearchParams(location.search).get("set");
-  if (requested && sets.some((set) => set.name === requested)) setSelect.value = requested;
   renderSet();
 }
 
+// The chosen set is recorded in the address alone; the list shows what stands there.
+function addressedSet() {
+  const name = new URLSearchParams(location.search).get("set");
+  return sets.find((item) => item.name === name);
+}
+
 function renderSet() {
-  const set = sets.find((item) => item.name === setSelect.value);
+  const set = addressedSet();
+  setSelect.value = set?.name || "";
   studyCharacters.replaceChildren(...(set?.characters || []).map((character) => {
     const button = document.createElement("button");
     button.type = "button";
@@ -323,7 +328,17 @@ function renderSet() {
     return button;
   }));
 }
-setSelect.addEventListener("change", renderSet);
+setSelect.addEventListener("change", () => {
+  const url = new URL(location.href);
+  if (setSelect.value) url.searchParams.set("set", setSelect.value);
+  else url.searchParams.delete("set");
+  history.replaceState(history.state, "", url);
+  renderSet();
+});
+// Back and Forward can bring an address with another set.
+window.addEventListener("popstate", () => {
+  if ((addressedSet()?.name || "") !== setSelect.value) renderSet();
+});
 
 // ?character= only says what to open first. It moves into the address of the
 // character, or a reload would come back to it from any other one.

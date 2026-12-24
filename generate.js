@@ -23,8 +23,16 @@ let generatedFolder = "";
 // The text as the program last wrote it; anything else in the field is the user's own work.
 let lastRecognizedText = "";
 
+// A copy of the server's definition (CHINESE_RANGES in symbol_library.py), which makes the set.
+const chineseCharacter = /[\u3005\u3007\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\u{20000}-\u{323AF}]/u;
+
+// Every one as often as the text has it, normalised as the server does before it takes them.
+function chineseOccurrences(text) {
+  return Array.from(text.normalize("NFKC")).filter((character) => chineseCharacter.test(character));
+}
+
 function chineseCharacters(text) {
-  return [...new Set(Array.from(text).filter((character) => /\p{Script=Han}/u.test(character)))];
+  return [...new Set(chineseOccurrences(text))];
 }
 
 function setStatus(message) {
@@ -127,12 +135,16 @@ function resultText(result) {
   return result.items.map((item) => item.text.trim()).filter(Boolean).join("\n");
 }
 
-// Characters read with confidence speak for a reading, guesses speak against it.
+// Characters read with confidence speak for a reading, guesses speak against it. A reading
+// without characters is the worst one: guesses can be corrected by hand, nothing cannot.
 function resultQuality(result) {
-  return result.items.reduce((sum, item) => {
-    const hanCount = Array.from(item.text).filter((character) => /\p{Script=Han}/u.test(character)).length;
-    return sum + hanCount * (item.score - 0.5);
+  let hasCharacters = false;
+  const worth = result.items.reduce((sum, item) => {
+    const count = chineseOccurrences(item.text).length;
+    hasCharacters ||= count > 0;
+    return sum + count * (item.score - 0.5);
   }, 0);
+  return hasCharacters ? worth : -Infinity;
 }
 
 recognizeButton.addEventListener("click", async () => {
@@ -218,17 +230,23 @@ generateButton.addEventListener("click", async () => {
     generatedFolder = payload.folder;
     resultPath.textContent = generatedFolder;
     openDrawLink.href = `/?folder=${encodeURIComponent(generatedFolder)}`;
-    const firstCharacter = payload.manifest.characters[0] || "";
+    // Only a character Learn has a button for: the manifest also lists those without a picture.
+    const firstCharacter = payload.set?.characters[0] || "";
     openLearnLink.href = `/learn?set=${encodeURIComponent(payload.manifest.name)}&character=${encodeURIComponent(firstCharacter)}`;
     renderItems(payload.items);
     resultPanel.hidden = false;
     resultPanel.scrollIntoView({ behavior: "smooth", block: "start" });
     setStatus(`${payload.manifest.characters.length} символов`);
     const missing = Object.entries(payload.manifest.missing).filter(([, characters]) => characters.length);
+    const notes = [];
     if (missing.length) {
       const fontLabel = (font) => document.querySelector(`input[name="font"][value="${font}"]`).parentElement.textContent.trim();
-      showError(`Нет картинок: ${missing.map(([font, characters]) => `${fontLabel(font)}: ${characters.join(" ")}`).join("; ")}.`);
+      notes.push(`Нет картинок: ${missing.map(([font, characters]) => `${fontLabel(font)}: ${characters.join(" ")}`).join("; ")}.`);
     }
+    // A server that was started before this page was updated does not report them yet.
+    const dropped = payload.manifest.dropped || [];
+    if (dropped.length) notes.push(`Эти знаки не поддерживаются и в набор не вошли: ${dropped.join(" ")}.`);
+    if (notes.length) showError(notes.join(" "));
   } catch (error) {
     showError(error);
     setStatus("Ошибка генерации");

@@ -2,7 +2,9 @@ import json
 import os
 import re
 import shutil
+import sys
 import time
+import unicodedata
 from pathlib import Path
 from uuid import uuid4
 
@@ -37,31 +39,43 @@ _missing_glyphs = {}
 _windows_reserved = re.compile(r"[<>:\"/\\|?*\x00-\x1f]")
 
 
+# The one definition of a Chinese character. generate.js counts by a copy of these ranges.
+CHINESE_RANGES = (
+    (0x3005, 0x3005),  # 々, repeats the character before it
+    (0x3007, 0x3007),  # 〇, zero
+    (0x3400, 0x4DBF),
+    (0x4E00, 0x9FFF),
+    (0xF900, 0xFAFF),
+    (0x20000, 0x323AF),
+)
+# Han signs that are no characters of a text to practise, or are newer than the ranges above:
+# no symbol is made of them, and the user is told so.
+UNSUPPORTED_HAN_RANGES = (
+    (0x2E80, 0x2FDF),  # radicals
+    (0x3021, 0x3029),  # Suzhou numerals
+    (0x3038, 0x303B),
+    (0x323B0, 0x3FFFD),
+)
+
+
+def _is_within(character, ranges):
+    return any(start <= ord(character) <= end for start, end in ranges)
+
+
 def is_chinese_character(character):
-    if len(character) != 1:
-        return False
-    codepoint = ord(character)
-    return any(
-        start <= codepoint <= end
-        for start, end in (
-            (0x3005, 0x3005),  # 々, repeats the character before it
-            (0x3007, 0x3007),  # 〇, zero
-            (0x3400, 0x4DBF),
-            (0x4E00, 0x9FFF),
-            (0xF900, 0xFAFF),
-            (0x20000, 0x323AF),
-        )
-    )
+    return len(character) == 1 and _is_within(character, CHINESE_RANGES)
 
 
-def unique_chinese_characters(text):
-    seen = set()
-    result = []
-    for character in text:
-        if is_chinese_character(character) and character not in seen:
-            seen.add(character)
-            result.append(character)
-    return result
+def split_characters(text):
+    """Return the Chinese characters of a text and its Han signs that are left out, each once."""
+    # NFKC turns look-alikes, such as the Kangxi radical signs a PDF gives, into the characters.
+    distinct = dict.fromkeys(unicodedata.normalize("NFKC", text))
+    characters = [item for item in distinct if is_chinese_character(item)]
+    dropped = [
+        item for item in distinct
+        if not is_chinese_character(item) and _is_within(item, UNSUPPORTED_HAN_RANGES)
+    ]
+    return characters, dropped
 
 
 def safe_set_name(raw_name):
@@ -241,9 +255,10 @@ def _source_for(font_key, character):
 
 
 def generate_study_set(name, raw_text, requested_fonts):
-    characters = unique_chinese_characters(str(raw_text or ""))
+    characters, dropped = split_characters(str(raw_text or ""))
     if not characters:
-        raise ValueError("No Chinese characters were found in the recognized text.")
+        unsupported = f" Not supported: {' '.join(dropped)}" if dropped else ""
+        raise ValueError(f"No Chinese characters were found in the recognized text.{unsupported}")
     fonts = list(dict.fromkeys(str(item) for item in requested_fonts or []))
     if not fonts or any(font not in FONT_SOURCES for font in fonts):
         raise ValueError("Choose at least one available font.")
@@ -261,6 +276,7 @@ def generate_study_set(name, raw_text, requested_fonts):
         "fonts": fonts,
         "files": {},
         "missing": {},
+        "dropped": dropped,
     }
 
     # One date for the whole set: sorted by date it still follows the text.
@@ -301,45 +317,90 @@ def _symbol_picture_exists(folder, name):
     return bool(name) and (path.is_file() or path.with_suffix(".png").is_file())
 
 
-def _describe_set(manifest_path):
-    folder = manifest_path.parent
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+def read_study_set(folder):
+    """Return the manifest of a study set made by this program, or None for any other folder.
+
+    The rule: folder/manifest.json is an ordinary file with readable UTF-8 JSON (a byte order
+    mark is allowed), its top value is an object, "characters" is a list, and "files" is an
+    object (font key -> list) whose every value is a list. The mere presence of a
+    manifest.json says nothing.
+    """
+    path = Path(folder) / "manifest.json"
+    try:
+        # Anything but an ordinary file (a pipe, a device) could keep the reader waiting for ever.
+        if not path.is_file():
+            return None
+        manifest = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("characters"), list):
+        return None
+    files = manifest.get("files")
+    if not isinstance(files, dict) or not all(isinstance(entries, list) for entries in files.values()):
+        return None
+    return manifest
+
+
+def discard_unfinished_sets():
+    """Remove the folders of sets that a killed server left half built.
+
+    Only for the start of the server, once the port is its own and before anything is served.
+    """
+    for folder in STUDY_SETS.glob(".building-*"):
+        try:
+            shutil.rmtree(folder)
+        except OSError as error:
+            # Leftover files are no reason not to start.
+            print(f"Cannot remove the unfinished set {folder}: {error}", file=sys.stderr)
+
+
+def describe_study_set(folder):
+    """Return what Learn shows for a set; ValueError or OSError when it cannot be shown."""
+    manifest = read_study_set(folder)
+    if manifest is None:
+        raise ValueError(f"Not a study set: {folder}")
     pictured = {
         entry["character"]
         for font, entries in manifest["files"].items()
         for entry in entries
         if _symbol_picture_exists(folder / font, entry["name"])
     }
-    return {
+    description = {
         # The folder's own name: a copied set keeps the manifest of the one it was copied from.
         "name": folder.name,
-        "folder": str(folder.resolve()),
+        "folder": os.path.abspath(folder),
         "characters": [character for character in manifest["characters"] if character in pictured],
         "fonts": list(manifest.get("fonts", [])),
     }
+    # A name that is not valid text could not be sent, and would take the whole answer with it.
+    json.dumps(description, ensure_ascii=False).encode("utf-8")
+    return description
 
 
 def list_study_sets():
     if not STUDY_SETS.is_dir():
         return []
-    manifests = [
-        path for path in STUDY_SETS.glob("*/manifest.json") if not path.parent.name.startswith(".")
-    ]
-    sets = []
-    for manifest_path in sorted(manifests, key=lambda path: path.stat().st_mtime, reverse=True):
-        try:
-            sets.append(_describe_set(manifest_path))
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            # A manifest this program did not write; the other sets stay available.
+    dated = []
+    for folder in STUDY_SETS.iterdir():
+        if folder.name.startswith("."):
             continue
-    return sets
+        try:
+            made_at = (folder / "manifest.json").stat().st_mtime
+            dated.append((made_at, describe_study_set(folder)))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            # Broken, just removed or not written by this program; the other sets stay available.
+            print(f"The study set {folder} is left out of the list: {error!r}", file=sys.stderr)
+            continue
+    return [description for _, description in sorted(dated, key=lambda item: item[0], reverse=True)]
 
 
 def resolve_study_set_folder(raw_folder):
     # Compared as text first: merely looking at a foreign network path would contact its host.
-    root = os.path.abspath(STUDY_SETS)
     folder = os.path.abspath(str(raw_folder or ""))
-    if not os.path.normcase(folder + os.sep).startswith(os.path.normcase(root + os.sep)):
+    # "study-sets" may be a link: a set is known under it both as named and as resolved.
+    roots = (os.path.abspath(STUDY_SETS), os.path.realpath(STUDY_SETS))
+    inside = os.path.normcase(folder + os.sep)
+    if not any(inside.startswith(os.path.normcase(root + os.sep)) for root in roots):
         raise ValueError("Only generated study-set folders can be opened.")
     if not os.path.isdir(folder):
         raise ValueError("Study-set folder was not found.")

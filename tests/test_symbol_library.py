@@ -1,3 +1,6 @@
+import json
+import re
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -70,6 +73,64 @@ class StudySetTests(unittest.TestCase):
         for foreign in (neighbour, self.sets / ".." / "pictures", ""):
             with self.subTest(folder=foreign), self.assertRaisesRegex(ValueError, "Only generated"):
                 symbol_library.resolve_study_set_folder(str(foreign))
+
+    def test_only_a_manifest_of_this_program_makes_a_set(self):
+        folder, manifest = self.generate("你")
+        self.assertEqual(symbol_library.read_study_set(folder), manifest)
+        for foreign in (b"{}", b'{"name": "x"}', b"[]", b'{"characters": [], "files": []}',
+                        b'{"characters": [], "files": {"a": 1}}', b"not json", b"\xff", None):
+            with self.subTest(manifest=foreign):
+                path = folder / "manifest.json"
+                path.unlink(missing_ok=True)
+                if foreign is not None:
+                    path.write_bytes(foreign)
+                self.assertIsNone(symbol_library.read_study_set(folder))
+
+    def test_broken_sets_do_not_hide_the_others(self):
+        folder, _ = self.generate("你")
+        (self.sets / "dangling").mkdir()
+        (self.sets / "dangling" / "manifest.json").symlink_to(self.sets / "nowhere")
+        foreign = self.sets / "foreign"
+        foreign.mkdir()
+        (foreign / "manifest.json").write_text('{"name": "x"}', encoding="utf-8")
+        shutil.copytree(folder, self.sets / "bad-\udcff")
+        self.assertEqual(symbol_library.list_study_sets(), [symbol_library.describe_study_set(folder)])
+
+    def test_unfinished_sets_are_discarded_and_finished_ones_stay(self):
+        symbol_library.discard_unfinished_sets()
+        self.generate("你")
+        (self.sets / ".building-abc" / "makemeahanzi").mkdir(parents=True)
+        symbol_library.discard_unfinished_sets()
+        symbol_library.discard_unfinished_sets()
+        self.assertEqual([path.name for path in self.sets.iterdir()], ["Lesson"])
+
+    def test_sets_behind_a_link_are_opened_by_either_path(self):
+        target = self.sets.with_name("elsewhere")
+        target.mkdir()
+        self.sets.symlink_to(target)
+        folder, _ = self.generate("你")
+        listed = symbol_library.list_study_sets()[0]["folder"]
+        for path in (listed, str(folder.resolve())):
+            with self.subTest(path=path):
+                self.assertEqual(str(symbol_library.resolve_study_set_folder(path)), path)
+
+    def test_radical_signs_become_characters_and_dropped_signs_are_reported(self):
+        _, manifest = symbol_library.generate_study_set("Radicals", "\u2f00\u2f08 你 \u2e80\u3021", ["makemeahanzi"])
+        self.assertEqual(manifest["characters"], ["一", "人", "你"])
+        self.assertEqual(manifest["dropped"], ["\u2e80", "\u3021"])
+        with self.assertRaisesRegex(ValueError, "Not supported: \u3021"):
+            self.generate("\u3021")
+
+    def test_the_page_counts_the_characters_the_server_takes(self):
+        script = (Path(__file__).resolve().parents[1] / "generate.js").read_text(encoding="utf-8")
+        body = re.search(r"const chineseCharacter = /\[(.*?)\]/u;", script).group(1)
+        code = r"\\u(?:\{([0-9A-F]+)\}|([0-9A-F]{4}))"
+        ranges = []
+        for part in re.finditer(f"{code}(?:-{code})?", body):
+            first, last = part.group(1) or part.group(2), part.group(3) or part.group(4)
+            ranges.append((int(first, 16), int(last or first, 16)))
+        self.assertEqual(tuple(ranges), symbol_library.CHINESE_RANGES)
+        self.assertIn('normalize("NFKC")', script)
 
 
 if __name__ == "__main__":
