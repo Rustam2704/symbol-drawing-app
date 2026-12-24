@@ -94,14 +94,9 @@ export function createDeleteEffectController({
   function renderFrame(timestamp) {
     animationFrame = null;
     if (effects.size === 0) return;
-    const status = renderer.getStatus();
-    if (status === "failed") {
+    // Effects are started on a ready renderer only; from there it can only fail.
+    if (renderer.getStatus() === "failed") {
       failAllEffects();
-      return;
-    }
-    if (status === "loading") {
-      for (const effect of effects.values()) effect.lastTimestamp = timestamp;
-      schedule();
       return;
     }
 
@@ -157,7 +152,12 @@ export function createDeleteEffectController({
   }
 
   function start(historyNode, particles) {
-    if (!particles?.count || renderer.getStatus() === "failed") return false;
+    if (!particles?.count) return false;
+    if (renderer.getStatus() !== "ready") {
+      // An effect that cannot be shown now is not one in progress: the deletion is complete.
+      if (effects.size === 0) onFinish();
+      return false;
+    }
     historyNode.deleteEffect = { particles, effectType };
     makeEffect(historyNode, particles);
     drawCurrent();

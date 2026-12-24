@@ -10,7 +10,10 @@ function createHarness(folder, { textBefore = "", hasFocus = false } = {}) {
     ownerDocument: {},
     addEventListener(type, listener) { listeners[type] = listener; },
     select() {},
-    blur() { listeners.blur(); },
+    blur() {
+      this.ownerDocument.activeElement = null;
+      listeners.blur();
+    },
   };
   if (hasFocus) input.ownerDocument.activeElement = input;
   const harness = { folder, input, chosen: [] };
@@ -20,7 +23,12 @@ function createHarness(folder, { textBefore = "", hasFocus = false } = {}) {
     shorten: (path) => path.slice(-4),
     onChoose: (path) => harness.chosen.push(path),
   });
-  harness.enter = () => listeners.focus();
+  harness.enter = () => {
+    input.ownerDocument.activeElement = input;
+    listeners.focus();
+  };
+  // The field loses the focus with its window and stays the active element of the page.
+  harness.leaveWindow = () => listeners.blur();
   harness.press = (key) => listeners.keydown({ key });
   return harness;
 }
@@ -89,4 +97,20 @@ test("an empty path and the wanted folder itself choose nothing", () => {
     assert.equal(harness.input.value, "er-a");
   }
   assert.deepEqual(harness.chosen, []);
+});
+
+test("switching to another window keeps the entry as it is until the field is really left", () => {
+  const harness = createHarness("/home/pictures");
+  harness.enter();
+  harness.input.value = "/home/books/chin";
+  harness.leaveWindow();
+  harness.field.show();
+  assert.deepEqual(harness.chosen, []);
+  assert.equal(harness.input.value, "/home/books/chin");
+
+  harness.enter();
+  assert.equal(harness.input.value, "/home/books/chin");
+  harness.input.value += "ese";
+  harness.input.blur();
+  assert.deepEqual(harness.chosen, ["/home/books/chinese"]);
 });

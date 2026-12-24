@@ -123,26 +123,31 @@ test("Delete during Undo reverses the existing effect without rebuilding particl
   assert.equal(harness.buffers.size, 1);
 });
 
-test("delete animation waits while its trajectory file is loading", () => {
+test("a deletion while the animation files are loading is finished at once", () => {
   const harness = createHarness({ status: "loading" });
-  harness.controller.start({ id: 2 }, particles());
-  assert.equal(harness.frameRequests, 1);
-  harness.frameCallback(100);
-  assert.equal(harness.frameRequests, 2);
-  harness.frameCallback(5_000);
-  assert.equal(harness.frameRequests, 3);
-  assert.deepEqual(harness.draws, []);
+  const deleteNode = { id: 2, kind: "delete" };
+  assert.equal(harness.controller.start(deleteNode, particles()), false);
+  assert.equal(harness.controller.isActive(), false);
+  assert.equal(harness.finishCalls, 1);
+  assert.equal(harness.frameRequests, 0);
+  assert.equal(harness.controller.undo(deleteNode, { id: 1, strokes: [] }), false);
 
-  // The time spent on loading is not skipped in the animation.
+  // Nothing of it appears when the files arrive; the next deletion is animated.
   harness.status = "ready";
-  harness.frameCallback(5_017);
+  assert.equal(harness.buffers.size, 0);
+  assert.deepEqual(harness.draws, []);
+  assert.equal(harness.controller.start({ id: 4 }, particles()), true);
+  harness.frameCallback(0);
+  harness.frameCallback(17);
+  assert.equal(harness.draws.at(-1).length, 1);
   assert.equal(harness.draws.at(-1)[0].frame, 1);
 });
 
-test("Undo before the trajectory file has loaded ends the effect at once", () => {
-  const harness = createHarness({ status: "loading" });
+test("Undo after the graphics context was lost ends the effect at once", () => {
+  const harness = createHarness();
   const deleteNode = { id: 2, kind: "delete" };
   harness.controller.start(deleteNode, particles());
+  harness.status = "failed";
   assert.equal(harness.controller.undo(deleteNode, { id: 1, strokes: [] }), false);
   assert.equal(harness.controller.isActive(), false);
   assert.equal(harness.buffers.size, 0);
