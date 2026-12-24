@@ -143,6 +143,10 @@ class StudySetTests(unittest.TestCase):
                 self.assertIsNone(symbol_library.read_study_set(folder))
             loads.assert_not_called()
             self.assertEqual(symbol_library.list_study_sets(), [])
+        # Within the size, but more than the memory holds once it is read: no set either.
+        with patch("json.loads", side_effect=MemoryError):
+            self.assertIsNone(symbol_library.read_study_set(folder))
+        self.assertEqual(symbol_library.read_study_set(folder), manifest)
         # What the program writes, it can read: a text that would not fit makes no set.
         before = sorted(path.name for path in self.sets.iterdir())
         with patch.object(symbol_library, "MANIFEST_LIMIT", size - 1):

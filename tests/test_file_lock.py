@@ -107,6 +107,31 @@ class FileLockTests(unittest.TestCase):
         with hold(self.path):
             self.assertIsNone(try_hold(self.path))
 
+    @unittest.skipUnless(hasattr(os, "O_NOFOLLOW"), "this system follows every link")
+    def test_a_link_under_the_name_of_the_lock_is_not_followed(self):
+        elsewhere = self.path.with_name("elsewhere")
+        os.symlink(elsewhere, self.path)
+        answers = []
+
+        def run():
+            # To a file that is there, and to none: neither is locked, and none is made there.
+            for content in (b"another program's file", None):
+                if content is None:
+                    elsewhere.unlink()
+                else:
+                    elsewhere.write_bytes(content)
+                for take in (hold, try_hold):
+                    try:
+                        with take(self.path):
+                            answers.append("held")
+                    except OSError as error:
+                        answers.append((error.errno in (errno.ELOOP, errno.EMLINK), elsewhere.exists()))
+
+        thread = Thread(target=run, daemon=True)
+        thread.start()
+        thread.join(10)
+        self.assertEqual(answers, [(True, True)] * 2 + [(True, False)] * 2)
+
     def test_missing_folder_is_an_error_and_leaves_nothing_locked(self):
         path = self.path.parent / "missing" / ".lock"
         with self.assertRaises(FileNotFoundError):
