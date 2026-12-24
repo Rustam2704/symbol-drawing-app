@@ -875,6 +875,38 @@ test("what is changed under another tab's drawing joins the later state that its
   }
 });
 
+test("the tab that drew does not put its earlier state over what another tab has changed since", () => {
+  for (const kind of BROWSERS) {
+    const { shared, openTab, tab } = browserWithDrawing(kind);
+    const drawer = tab.openPage();
+    load(drawer);
+    const guest = openTab().openPage();
+    load(guest);
+    changeOn(guest, { penColor: GREEN });
+    const stored = textOf(shared);
+    const owner = recordOf(shared).tab;
+
+    // Nothing was changed on the page of the tab that drew: the record stays.
+    assert.deepEqual(load(drawer), KEPT, kind);
+    assert.equal(textOf(shared), stored, kind);
+    // What it changes joins what the other tab changed, as a later version of its own.
+    assert.deepEqual(movePictureOn(drawer, 77), KEPT, kind);
+    assertPlace(recordOf(shared), 77, kind);
+    assert.equal(recordOf(shared).penColor, GREEN, kind);
+    assert.equal(recordOf(shared).tab, owner, kind);
+    assert.deepEqual(versionOf(recordOf(shared)), versionOf(recordOf(tab.latest)), kind);
+    assert.equal(guest.store.isBehind(), false, kind);
+    // Its own reload shows what was on its pad.
+    assert.equal(drawer.reload().session.penColor, BLACK, kind);
+    assertPlace(drawer.reload().session, 77, kind);
+
+    // A stroke is drawn over all that the page shows, and is stored with that.
+    drawOn(drawer, 300);
+    assert.equal(recordOf(shared).penColor, BLACK, kind);
+    assertPlace(recordOf(shared), 77, kind);
+  }
+});
+
 test("the pens of a theme are changed under another tab's drawing as one", () => {
   for (const kind of BROWSERS) {
     const { shared, openTab } = browserWithDrawing(kind);

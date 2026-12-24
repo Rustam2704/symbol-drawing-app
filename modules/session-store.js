@@ -421,14 +421,18 @@ export function createSessionStore({
         return `${described.slice(0, -1)}${added && `,${added}`}${STROKES_START}${packed}]}`;
       };
 
-      // The other tabs that show these strokes, the one that drew them among them, may have changed
-      // the rest since it was read here (the place of a picture, a crop, a colour). So the shared
-      // record stays as it is now but for what was changed on this page: the whole content of this
-      // page would undo their changes. The accepted limit: where two tabs that show the same strokes
-      // change the same field, the next opening shows the one that was stored last.
-      const sharedRecord = isOfAnotherTab
-        ? makeRecord(addChanges(drawer.head, sharedContent, nextContent, revision), drawer.line)
-        : makeRecord(nextContent, nextLineage ? { tab, ...nextLineage } : {});
+      // Every tab that shows these strokes may have changed the rest since it was read here (the
+      // place of a picture, a crop, a colour), whichever of them has drawn the strokes. So while the
+      // shared record has the strokes of this page, it stays as it is but for what was changed on
+      // this page: the whole content of this page would undo the changes of the others. The
+      // accepted limit: where two tabs that show the same strokes change the same part, the next
+      // opening shows the one that was stored last. With a new stroke the page stores all that it
+      // shows: the stroke was drawn over that.
+      const sharedLine = isOfAnotherTab ? drawer.line : nextLineage && { tab, ...nextLineage };
+      const sharedRecord = makeRecord(
+        drawer === null ? nextContent : addChanges(drawer.head, sharedContent, nextContent, revision),
+        { ...sharedLine },
+      );
       const nextOpening = writeShared(shared, sharedRecord, isChanged);
       if (nextOpening === "kept") sharedContent = nextContent;
       // The right to replace the shared record outlives a reload, too.
