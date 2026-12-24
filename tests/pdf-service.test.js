@@ -4,7 +4,7 @@ import test from "node:test";
 import { createPdfService } from "../modules/pdf-service.js";
 
 function createHarness({ getPage, ...options } = {}) {
-  const calls = { cleaned: 0, destroyed: 0, pages: [] };
+  const calls = { cleaned: 0, destroyed: 0, loadingDestroyed: 0, pages: [] };
   const documentProxy = {
     numPages: 2,
     getPage: getPage || (async (pageNumber) => {
@@ -20,7 +20,9 @@ function createHarness({ getPage, ...options } = {}) {
   const loading = {};
   loading.promise = new Promise((resolve, reject) => {
     loading.resolve = () => resolve(documentProxy);
-    loading.destroy = () => reject(new Error("Worker was destroyed"));
+    loading.fail = reject;
+    // As the real one: a loading that is destroyed may leave its promise without an answer.
+    loading.destroy = async () => { calls.loadingDestroyed += 1; };
   });
   const pdfLibrary = {
     GlobalWorkerOptions: {},
@@ -100,10 +102,62 @@ test("a protected document asks for the password again until it fits", async () 
 });
 
 test("closing the password question cancels the opening", async () => {
-  const { loading, pdfLibrary, service } = createHarness({ askPassword: () => null });
+  const { calls, loading, pdfLibrary, service } = createHarness({ askPassword: () => null });
   const reading = service.readBuffer(new ArrayBuffer(1));
   loading.onPassword(() => {}, pdfLibrary.PasswordResponses.NEED_PASSWORD);
   await assert.rejects(reading, { name: "AbortError" });
+  assert.equal(calls.loadingDestroyed, 1);
+});
+
+test("a damaged document is released and its error is reported", async () => {
+  const { calls, loading, service } = createHarness();
+  const reading = service.readBuffer(new ArrayBuffer(1));
+  loading.fail(new Error("Invalid PDF structure."));
+  await assert.rejects(reading, /Invalid PDF structure/);
+  assert.equal(calls.loadingDestroyed, 1);
+});
+
+test("an opening that was given up is released and asks no password", async () => {
+  let questions = 0;
+  const { calls, loading, pdfLibrary, service } = createHarness({
+    askPassword() {
+      questions += 1;
+      return "password";
+    },
+  });
+  const controller = new AbortController();
+  const reading = service.readBuffer(new ArrayBuffer(1), 1, { signal: controller.signal });
+  controller.abort();
+  loading.onPassword(() => {}, pdfLibrary.PasswordResponses.NEED_PASSWORD);
+  await assert.rejects(reading, { name: "AbortError" });
+  assert.equal(questions, 0);
+  assert.equal(calls.loadingDestroyed, 1);
+});
+
+test("a page that is not wanted any more stops being drawn", async () => {
+  let cancelled = 0;
+  const { calls, documentProxy, service } = createHarness({
+    getPage: async () => ({
+      getViewport: () => ({ width: 1, height: 1 }),
+      render: () => ({ promise: new Promise(() => {}), cancel() { cancelled += 1; } }),
+      cleanup() { calls.cleaned += 1; },
+    }),
+  });
+  const controller = new AbortController();
+  const drawing = service.renderPageCanvas(documentProxy, 1, 1, { signal: controller.signal });
+  await new Promise((resolve) => { setTimeout(resolve, 0); });
+  controller.abort();
+  await assert.rejects(drawing, { name: "AbortError" });
+  assert.equal(cancelled, 1);
+  assert.equal(calls.cleaned, 1);
+});
+
+test("a page that the document never answers for does not hold up its caller", async () => {
+  const { documentProxy, service } = createHarness({ getPage: () => new Promise(() => {}) });
+  const controller = new AbortController();
+  const drawing = service.renderPageCanvas(documentProxy, 1, 1, { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(drawing, { name: "AbortError" });
 });
 
 test("a missing PDF library is reported", async () => {

@@ -11,16 +11,17 @@ test("request gate invalidates and aborts superseded work", () => {
   assert.equal(first.signal.aborted, true);
   assert.equal(first.isCurrent(), false);
   assert.equal(second.isCurrent(), true);
-  gate.cancel();
-  assert.equal(second.signal.aborted, true);
-  assert.equal(second.isCurrent(), false);
+  assert.equal(second.signal.aborted, false);
 });
 
-test("the generation grows with every new or cancelled request", () => {
+test("the gate waits until its latest request has ended", () => {
   const gate = createRequestGate();
-  assert.equal(gate.generation, 0);
-  gate.begin();
-  assert.equal(gate.generation, 1);
-  gate.cancel();
-  assert.equal(gate.generation, 2);
+  assert.equal(gate.isPending, false);
+  const first = gate.begin();
+  const second = gate.begin();
+  first.end();
+  assert.equal(gate.isPending, true);
+  second.end();
+  assert.equal(gate.isPending, false);
+  assert.equal(second.isCurrent(), true);
 });

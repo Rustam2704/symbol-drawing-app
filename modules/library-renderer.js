@@ -1,3 +1,9 @@
+import { createAsyncTaskQueue } from "./async-task-queue.js";
+
+function ignoreDroppedTask(error) {
+  if (error.name !== "AbortError") throw error;
+}
+
 export function createLibraryRenderer({
   container,
   getItemUrl,
@@ -5,8 +11,16 @@ export function createLibraryRenderer({
   onSelectPdfPage,
   renderPdfThumbnail,
 }) {
-  function renderMessage(message) {
+  const thumbnailQueue = createAsyncTaskQueue({ concurrency: 2 });
+
+  // Thumbnails belong to the list they were asked for and go with it.
+  function removeList() {
+    thumbnailQueue.clear();
     container.replaceChildren();
+  }
+
+  function renderMessage(message) {
+    removeList();
     const empty = document.createElement("div");
     empty.className = "library-empty";
     empty.textContent = message;
@@ -18,7 +32,7 @@ export function createLibraryRenderer({
       renderMessage("No images or PDFs found in this folder.");
       return;
     }
-    container.replaceChildren();
+    removeList();
 
     const fragment = document.createDocumentFragment();
     for (const item of items) {
@@ -53,7 +67,7 @@ export function createLibraryRenderer({
   }
 
   function renderPdfPages(pages) {
-    container.replaceChildren();
+    removeList();
 
     const fragment = document.createDocumentFragment();
     const thumbnails = [];
@@ -76,7 +90,11 @@ export function createLibraryRenderer({
       thumbnails.push([pageNumber, thumb]);
     }
     container.append(fragment);
-    thumbnails.forEach(([pageNumber, thumb]) => renderPdfThumbnail(pageNumber, thumb));
+    for (const [pageNumber, thumb] of thumbnails) {
+      thumbnailQueue
+        .run((signal) => renderPdfThumbnail(pageNumber, thumb, signal))
+        .catch(ignoreDroppedTask);
+    }
   }
 
   return { renderItems, renderMessage, renderPdfPages };

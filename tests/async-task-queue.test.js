@@ -37,3 +37,24 @@ test("async queue rejects pending work when cleared", async () => {
   release(1);
   assert.equal(await active, 1);
 });
+
+test("clearing the queue tells running tasks to give up and frees their places", async () => {
+  const queue = createAsyncTaskQueue({ concurrency: 1 });
+  const running = queue.run((signal) => new Promise((resolve, reject) => {
+    signal.addEventListener("abort", () => reject(new Error("given up")));
+  }));
+  await Promise.resolve();
+  queue.clear();
+  const next = queue.run((signal) => signal.aborted);
+  await assert.rejects(running, /given up/);
+  assert.equal(await next, false);
+});
+
+test("a task that was cleared before it began does not begin", async () => {
+  const queue = createAsyncTaskQueue();
+  let hasBegun = false;
+  const task = queue.run(() => { hasBegun = true; });
+  queue.clear();
+  await assert.rejects(task, { name: "AbortError" });
+  assert.equal(hasBegun, false);
+});

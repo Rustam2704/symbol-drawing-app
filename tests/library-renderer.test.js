@@ -64,7 +64,9 @@ test("an empty folder replaces the former list with a message", (t) => {
   assert.equal(container.children[0].className, "library-empty");
 });
 
-test("page thumbnails are drawn after all pages are in the list", (t) => {
+const settle = () => new Promise((resolve) => { setTimeout(resolve, 0); });
+
+test("page thumbnails are drawn after all pages are in the list", async (t) => {
   const drawn = [];
   const { container, renderer, selected } = createHarness(t, {
     renderPdfThumbnail(pageNumber, canvas) {
@@ -74,7 +76,35 @@ test("page thumbnails are drawn after all pages are in the list", (t) => {
     },
   });
   renderer.renderPdfPages([1, 2, 3]);
+  await settle();
   assert.deepEqual(drawn, [1, 2, 3]);
   container.children[1].listeners.click();
   assert.deepEqual(selected, [2]);
+});
+
+test("a list that is replaced takes its thumbnails with it", async (t) => {
+  const begun = [];
+  const { renderer } = createHarness(t, {
+    renderPdfThumbnail: (pageNumber, canvas, signal) => new Promise((resolve) => {
+      begun.push({ pageNumber, signal });
+      signal.addEventListener("abort", resolve);
+    }),
+  });
+  renderer.renderPdfPages([1, 2, 3, 4]);
+  await settle();
+  assert.deepEqual(begun.map(({ pageNumber }) => pageNumber), [1, 2]);
+
+  for (const replaceList of [
+    () => renderer.renderItems([{ name: "a.png", type: "image", url: "/a.png" }]),
+    () => renderer.renderMessage("Scanning images..."),
+  ]) {
+    replaceList();
+    await settle();
+    assert.equal(begun.length, 2);
+    assert.ok(begun.every(({ signal }) => signal.aborted));
+  }
+
+  renderer.renderPdfPages([1, 2, 3, 4]);
+  await settle();
+  assert.deepEqual(begun.slice(2).map(({ pageNumber }) => pageNumber), [1, 2]);
 });
