@@ -140,15 +140,32 @@ def decode_image_data_url(data_url):
     return match.group(1).lower(), content
 
 
+def _name_limit(folder):
+    try:
+        return os.pathconf(folder, "PC_NAME_MAX")
+    except (AttributeError, OSError, ValueError):
+        return 255
+
+
+def _shortened(stem, room):
+    """The longest beginning of the stem that takes no more than "room" bytes in a file name."""
+    while stem and len(os.fsencode(stem)) > room:
+        stem = stem[:-1]
+    return stem
+
+
 def get_available_path(folder, file_name):
     preferred_path = folder / file_name
     if not os.path.lexists(preferred_path):
         return preferred_path
 
     source = Path(file_name)
+    limit = _name_limit(folder)
     revision = 2
     while True:
-        candidate = folder / f"{source.stem}.{revision}{source.suffix}"
+        ending = f".{revision}{source.suffix}"
+        # A name at the limit of the file system leaves no room for the number: the stem gives way.
+        candidate = folder / f"{_shortened(source.stem, limit - len(os.fsencode(ending)))}{ending}"
         if not os.path.lexists(candidate):
             return candidate
         revision += 1

@@ -67,6 +67,25 @@ def run_overlapping(first, second):
 
 
 class ServerLibraryTests(unittest.TestCase):
+    def test_a_name_at_the_limit_gives_way_to_the_number_of_a_second_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            limit = os.pathconf(folder, "PC_NAME_MAX")
+            stem = "学" * ((limit - 4) // 3 - 1) + "ab"
+            name = f"{stem}.png"
+            (folder / name).write_bytes(b"first")
+
+            second = server_library.get_available_path(folder, name)
+            second.write_bytes(b"second")
+            third = server_library.get_available_path(folder, name)
+            third.write_bytes(b"third")
+
+            self.assertLessEqual(len(os.fsencode(second.name)), limit)
+            self.assertTrue(second.name.endswith(".2.png"))
+            self.assertTrue(third.name.endswith(".3.png"))
+            self.assertTrue(second.name.startswith("学学"))
+            self.assertEqual((folder / name).read_bytes(), b"first")
+
     def test_make_item_describes_images_and_pdfs(self):
         with tempfile.TemporaryDirectory() as directory:
             image = Path(directory) / "你 好.png"
