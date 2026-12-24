@@ -167,11 +167,13 @@ def _name_limit(folder):
         return 255
 
 
-def _shortened(stem, room):
-    """The longest beginning of the stem that takes no more than "room" bytes in a file name."""
-    while stem and len(os.fsencode(stem)) > room:
-        stem = stem[:-1]
-    return stem
+# FAT and NTFS count a name in units of UTF-16, whatever number of bytes the system reports for them.
+_NAME_UNITS = 255
+
+
+def _fits(name, limit):
+    units = len(name.encode("utf-16-le", "surrogatepass")) // 2
+    return len(os.fsencode(name)) <= limit and units <= _NAME_UNITS
 
 
 def get_available_path(folder, file_name):
@@ -185,7 +187,10 @@ def get_available_path(folder, file_name):
     while True:
         ending = f".{revision}{source.suffix}"
         # A name at the limit of the file system leaves no room for the number: the stem gives way.
-        candidate = folder / f"{_shortened(source.stem, limit - len(os.fsencode(ending)))}{ending}"
+        stem = source.stem
+        while stem and not _fits(f"{stem}{ending}", limit):
+            stem = stem[:-1]
+        candidate = folder / f"{stem}{ending}"
         if not os.path.lexists(candidate):
             return candidate
         revision += 1

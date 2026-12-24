@@ -86,6 +86,19 @@ class ServerLibraryTests(unittest.TestCase):
             self.assertTrue(second.name.startswith("学学"))
             self.assertEqual((folder / name).read_bytes(), b"first")
 
+    def test_a_long_name_keeps_to_the_units_of_fat_whatever_bytes_the_system_reports(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            name = f"{'a' * 251}.png"
+            (folder / name).write_bytes(b"first")
+
+            # What vfat answers for PC_NAME_MAX.
+            with patch.object(server_library, "_name_limit", return_value=1530):
+                second = server_library.get_available_path(folder, name)
+
+            self.assertEqual(len(second.name), 255)
+            self.assertTrue(second.name.endswith(".2.png"))
+
     def test_make_item_describes_images_and_pdfs(self):
         with tempfile.TemporaryDirectory() as directory:
             image = Path(directory) / "你 好.png"
@@ -324,11 +337,15 @@ class ServerLibraryTests(unittest.TestCase):
                 image = folder / name
                 image.write_bytes(b"original")
                 steps = []
+                flushed_sizes = {}
 
                 def noted(step, call):
                     def run(*args, **options):
                         result = call(*args, **options)
-                        steps.append((step, os.fstat(args[0]).st_ino if step == "fsync" else Path(args[-1])))
+                        if step == "fsync":
+                            flushed = os.fstat(args[0])
+                            flushed_sizes[flushed.st_ino] = flushed.st_size
+                        steps.append((step, flushed.st_ino if step == "fsync" else Path(args[-1])))
                         return result
                     return run
 
@@ -343,6 +360,9 @@ class ServerLibraryTests(unittest.TestCase):
                 before = steps[:steps.index((last_step, image))]
                 contents = [("fsync", path.stat().st_ino) for path in (archived, output)]
                 names = [("fsync", path.stat().st_ino) for path in (archive, folder)]
+                # What was flushed is the whole file, not a part still held back by the program.
+                self.assertEqual(flushed_sizes[archived.stat().st_ino], len(b"original"))
+                self.assertEqual(flushed_sizes[output.stat().st_ino], len(b"cropped"))
                 archived_at = before.index(("link", archived))
                 self.assertIn(contents[0], before[:archived_at])
                 self.assertIn(contents[1], before)
