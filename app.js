@@ -36,6 +36,7 @@ import {
   canCropSourceItem,
   createApiUrl as apiUrl,
   createVersionedFileUrl,
+  isFolderOfItem,
   isSameFile,
   sortLibraryItems,
 } from "./modules/library-utils.js";
@@ -916,7 +917,7 @@ function shortenFolderPath(fullPath) {
 
 const folderPathField = createFolderPathField({
   input: folderPathInput,
-  getFolder: () => folderChoice.wanted,
+  getFolder: () => folderChoice.wantedPath,
   shorten: shortenFolderPath,
   onChoose(folder) {
     noticeLine.say();
@@ -927,7 +928,7 @@ const folderPathField = createFolderPathField({
 function updateFolderPathDisplay() {
   folderPathInput.title = state.fileSource === "browser"
     ? "Browsers do not expose the full local folder path."
-    : folderChoice.wanted;
+    : folderChoice.wantedPath;
   folderPathField.show();
 }
 
@@ -1248,7 +1249,7 @@ async function openItem(item, choice, saved) {
 }
 
 function findFile(items, { name, folder, type }) {
-  return items.find((item) => item.name === name && item.folder === folder && item.type === type);
+  return items.find((item) => item.name === name && isFolderOfItem(folder, item) && item.type === type);
 }
 
 // The server refuses a file that is not the listed one any more. Answers what lies under its name
@@ -1581,7 +1582,7 @@ async function readFolder(choice) {
       updateFolderDisplay();
       return "failed";
     }
-    reading.succeed(result.folder, { isPath: !isBrowser });
+    reading.succeed(result.folder, { isPath: !isBrowser, path: result.folderPath });
     state.serverAnswered ||= !isBrowser;
     state.libraryItems = result.items;
     updateFolderDisplay();

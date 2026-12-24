@@ -1,4 +1,4 @@
-import { isSameFile } from "./library-utils.js";
+import { isFolderOfItem, isSameFile } from "./library-utils.js";
 
 // The place of a picture is { crop, fit, zoom, offsetX, offsetY }: the area of the picture that is
 // shown, or null for all of it; the area of the pad it is fitted into, in canvas pixels; how much
@@ -23,11 +23,13 @@ function isSamePlace(first, second, picture) {
     && getScale(first, picture) === getScale(second, picture);
 }
 
-// A stored drawing of an earlier time may not tell the version, the time or the size of the file.
+// A stored drawing of an earlier time may not tell the version, the time or the size of the file, and
+// may name its folder in the former way.
 function isGroundOf(ground, { item, page }) {
-  const { version, mtime, size } = ground.item;
+  const { folder, version, mtime, size } = ground.item;
   const file = {
     ...ground.item,
+    folder: isFolderOfItem(folder, item) ? item.folder : folder,
     version: version ?? item.version,
     mtime: mtime ?? item.mtime,
     size: size ?? item.size,

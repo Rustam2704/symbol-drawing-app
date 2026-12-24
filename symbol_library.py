@@ -721,7 +721,8 @@ def list_study_sets():
 
 def resolve_study_set_folder(raw_folder):
     # Compared as text first: merely looking at a foreign network path would contact its host.
-    folder = os.path.abspath(str(raw_folder or ""))
+    # A folder of the program is named by its path from the program, wherever that was started.
+    folder = os.path.abspath(os.path.join(ROOT, str(raw_folder or "")))
     # "study-sets" may be a link: a set is known under it both as named and as resolved.
     roots = (os.path.abspath(STUDY_SETS), os.path.realpath(STUDY_SETS))
     inside = os.path.normcase(folder + os.sep)

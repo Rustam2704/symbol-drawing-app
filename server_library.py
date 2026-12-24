@@ -85,6 +85,28 @@ def resolve_folder(raw_folder=""):
     return folder
 
 
+def folder_name(folder):
+    """Return the name of a folder: the only thing the page keeps of it and sends back.
+
+    A folder inside the program is named by its path from there, so the name means the same in
+    another copy of the program and after the program was moved; any other folder by its full path.
+    `resolve_folder` takes both. Where the folder lies today is a separate answer, `folderPath`,
+    and is only shown.
+
+    The page's records of earlier versions hold full paths instead. Two things are left as they are.
+    In a second copy of the program such a path still leads to the first one: nothing tells it from
+    a folder the user has chosen, and the path field shows it. And an earlier version of the program
+    does not know a picture by the new name until it is opened again; the strokes stay.
+    """
+    folder = folder.resolve()
+    program = ROOT.resolve()
+    if not folder.is_relative_to(program):
+        return str(folder)
+    name = folder.relative_to(program).as_posix()
+    # `resolve_folder` reads "~" at the beginning as a home folder.
+    return str(folder) if name.startswith("~") else name
+
+
 def resolve_named_file(folder, name):
     if not name or name in {".", ".."} or name != Path(name).name:
         raise ValueError("Invalid file name.")
@@ -114,8 +136,9 @@ def file_version(path):
     return version_of(path.stat())
 
 
-def file_url(folder, name):
-    return f"/api/file?dir={quote(str(folder))}&name={quote(name)}"
+def file_url(named, name):
+    """Return the address of a file; `named` is the name of its folder, as `folder_name` gives it."""
+    return f"/api/file?dir={quote(named)}&name={quote(name)}"
 
 
 def type_of(name):
@@ -124,11 +147,13 @@ def type_of(name):
 
 def make_item(path):
     folder = path.parent.resolve()
+    named = folder_name(folder)
     stat = path.stat()
     return {
         "name": path.name,
-        "folder": str(folder),
-        "url": file_url(folder, path.name),
+        "folder": named,
+        "folderPath": str(folder),
+        "url": file_url(named, path.name),
         "type": "pdf" if path.suffix.lower() == ".pdf" else "image",
         "mime": type_of(path.name),
         "mtime": stat.st_mtime,

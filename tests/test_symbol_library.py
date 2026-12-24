@@ -93,6 +93,22 @@ class StudySetTests(unittest.TestCase):
             with self.subTest(folder=foreign), self.assertRaisesRegex(ValueError, "Only generated"):
                 symbol_library.resolve_study_set_folder(str(foreign))
 
+    def test_a_set_is_opened_by_its_place_in_the_program_wherever_that_was_started(self):
+        folder, _ = self.generate("你")
+        self.sets.with_name("study-sets-other").mkdir()
+        elsewhere = tempfile.TemporaryDirectory()
+        self.addCleanup(elsewhere.cleanup)
+        (Path(elsewhere.name) / "study-sets" / "Foreign").mkdir(parents=True)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(elsewhere.name)
+        with patch.object(symbol_library, "ROOT", self.sets.parent):
+            self.assertEqual(symbol_library.resolve_study_set_folder("study-sets/Lesson"), folder)
+            for foreign in ("pictures", "study-sets-other", "study-sets/../pictures", ".", ""):
+                with self.subTest(folder=foreign), self.assertRaisesRegex(ValueError, "Only generated"):
+                    symbol_library.resolve_study_set_folder(foreign)
+            with self.assertRaisesRegex(ValueError, "was not found"):
+                symbol_library.resolve_study_set_folder("study-sets/Foreign")
+
     def test_only_a_manifest_of_this_program_makes_a_set(self):
         folder, manifest = self.generate("你")
         self.assertEqual(symbol_library.read_study_set(folder), manifest)

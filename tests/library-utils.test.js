@@ -5,6 +5,7 @@ import {
   canCropSourceItem,
   createApiUrl,
   createVersionedFileUrl,
+  isFolderOfItem,
   isSameFile,
   sortLibraryItems,
 } from "../modules/library-utils.js";
@@ -31,6 +32,18 @@ test("a file is the same only in one folder and with unchanged contents", () => 
     assert.equal(isSameFile(item, { ...item, ...change }), false);
   }
   assert.equal(isSameFile(null, null), false);
+});
+
+test("a record names the folder of a file by its name or, as earlier versions did, by its full path", () => {
+  const item = { folder: "images", folderPath: "/program/images" };
+  assert.equal(isFolderOfItem("images", item), true);
+  assert.equal(isFolderOfItem("/program/images", item), true);
+  assert.equal(isFolderOfItem("/former/images", item), false);
+  assert.equal(isFolderOfItem("/program", item), false);
+  assert.equal(isFolderOfItem("", item), false);
+  // A file of the browser has no path, and one that was dropped on the page has no folder either.
+  assert.equal(isFolderOfItem("Lesson", { folder: "Lesson" }), true);
+  assert.equal(isFolderOfItem(undefined, { folder: "Lesson" }), false);
 });
 
 test("library sorting is immutable and deterministic", () => {

@@ -232,7 +232,8 @@ generateButton.addEventListener("click", async () => {
       fonts,
     });
     generatedFolder = payload.folder;
-    resultPath.textContent = generatedFolder;
+    // A server that was started before this page was updated tells only one of them, the path.
+    resultPath.textContent = payload.folderPath || generatedFolder;
     openDrawLink.href = `/?folder=${encodeURIComponent(generatedFolder)}`;
     // Only a character Learn has a button for: the manifest also lists those without a picture.
     const firstCharacter = payload.set?.characters[0] || "";

@@ -17,14 +17,17 @@ from urllib.parse import quote
 import file_lock
 import server
 import server_library
+import symbol_library
 from native_file_dialogs import DialogAbandoned
 from server import DrawingAppHandler, DrawingAppServer
 from server_library import (
     ARCHIVE_FOLDER,
     decode_image_data_url,
     file_version,
+    folder_name,
     list_library_items,
     make_item,
+    resolve_folder,
     resolve_named_file,
     resolve_selected_library_file,
     save_cropped_image,
@@ -33,6 +36,11 @@ from server_library import (
 
 def names_in(folder):
     return sorted(path.name for path in folder.iterdir())
+
+
+def program_at(root):
+    """Let the program lie in this folder."""
+    return patch.multiple(server_library, ROOT=root, IMAGES_DIR=root / "images")
 
 
 def run_overlapping(first, second):
@@ -118,6 +126,44 @@ class ServerLibraryTests(unittest.TestCase):
             self.assertEqual(item["size"], 3)
             self.assertEqual(item["version"], file_version(image))
             self.assertIn("%E4%BD%A0", item["url"])
+
+    def test_every_folder_has_one_name_that_leads_back_to_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve() / "program"
+            outside = Path(directory).resolve() / "мои картинки 你"
+            neighbour = Path(directory).resolve() / "program-2"
+            font = root / "study-sets" / "你好 урок 1" / "kaiti"
+            for folder in (root / "images", root / "~old", font, outside / "deeper", neighbour):
+                folder.mkdir(parents=True)
+            (root / "study-sets" / "link").symlink_to(outside)
+            (outside / "back").symlink_to(font)
+
+            with program_at(root):
+                for folder, name in (
+                    (resolve_folder(""), "images"),
+                    (font, "study-sets/你好 урок 1/kaiti"),
+                    (outside / "back", "study-sets/你好 урок 1/kaiti"),
+                    (root, "."),
+                    (outside, str(outside)),
+                    (neighbour, str(neighbour)),
+                    (root / "study-sets" / "link", str(outside)),
+                    (root / "study-sets" / "link" / "deeper", str(outside / "deeper")),
+                    # At the beginning of a name this sign means a home folder.
+                    (root / "~old", str(root / "~old")),
+                ):
+                    with self.subTest(folder=folder):
+                        self.assertEqual(folder_name(folder), name)
+                        self.assertEqual(resolve_folder(name), folder.resolve())
+
+    def test_program_reached_through_a_link_names_its_folders_the_same(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve() / "program"
+            (root / "images").mkdir(parents=True)
+            link = root.with_name("link")
+            link.symlink_to(root)
+            with program_at(link):
+                for folder in (root / "images", link / "images", resolve_folder("")):
+                    self.assertEqual(folder_name(folder), "images")
 
     def test_resolve_named_file_rejects_traversal(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1195,6 +1241,71 @@ class ServerTests(unittest.TestCase):
                 self.request(path)
             log.assert_called_once()
 
+    def test_folders_of_the_program_are_named_the_same_wherever_it_lies(self):
+        with tempfile.TemporaryDirectory() as directory:
+            former = Path(directory).resolve() / "former"
+            moved = Path(directory).resolve() / "moved"
+            font = former / "study-sets" / "你好 1" / "kaiti"
+            for folder, content in ((former / "images", b"image"), (font, b"set")):
+                folder.mkdir(parents=True)
+                (folder / "你 好.png").write_bytes(content)
+
+            with program_at(former):
+                by_default = json.loads(self.request("/api/images")[2])
+                of_the_set = json.loads(self.request(f"/api/images?dir={quote('study-sets/你好 1/kaiti')}")[2])
+            for listed, name, folder in (
+                (by_default, "images", former / "images"), (of_the_set, "study-sets/你好 1/kaiti", font),
+            ):
+                self.assertEqual((listed["folder"], listed["folderPath"]), (name, str(folder)))
+                item = listed["items"][0]
+                self.assertEqual((item["folder"], item["folderPath"]), (name, str(folder)))
+                self.assertNotIn("former", item["url"])
+
+            former.rename(moved)
+            with program_at(moved):
+                for listed, content in ((by_default, b"image"), (of_the_set, b"set")):
+                    status, _, body = self.request(listed["items"][0]["url"])
+                    self.assertEqual((status, body), (200, content))
+                again = json.loads(self.request(f"/api/images?dir={quote(by_default['folder'])}")[2])
+                self.assertEqual((again["folder"], again["folderPath"]), ("images", str(moved / "images")))
+
+    def test_a_link_names_a_set_by_its_place_in_the_program(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / "study-sets" / "Lesson").mkdir(parents=True)
+            (root / "images").mkdir()
+            sets = patch.multiple(symbol_library, ROOT=root, STUDY_SETS=root / "study-sets")
+            with program_at(root), sets:
+                status, _, body = self.request("/api/images?dir=study-sets/Lesson&from=link")
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(body)["folder"], "study-sets/Lesson")
+                self.assertEqual(self.request("/api/images?dir=images&from=link")[0], 400)
+
+    def test_chosen_and_cropped_files_name_their_folder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            image = root / "images" / "symbol.png"
+            image.parent.mkdir()
+            image.write_bytes(b"original")
+            with program_at(root):
+                with patch("server.select_image_folder", return_value=str(image.parent)):
+                    self.assertEqual(json.loads(self.request("/api/select-folder")[2])["folder"], "images")
+                with patch("server.select_image_or_pdf", return_value=str(image)):
+                    chosen = json.loads(self.request("/api/select-file")[2])
+                self.assertEqual((chosen["folder"], chosen["item"]["folder"]), ("images", "images"))
+                self.assertEqual(chosen["item"]["folderPath"], str(image.parent))
+
+                status, _, body = self.request("/api/crop-image", "POST", payload={
+                    "folder": chosen["item"]["folder"],
+                    "name": image.name,
+                    "version": chosen["item"]["version"],
+                    "dataUrl": f"data:image/png;base64,{base64.b64encode(b'cropped').decode('ascii')}",
+                })
+                cropped = json.loads(body)
+                self.assertEqual((status, cropped["folder"]), (200, "images"))
+                self.assertEqual(cropped["url"], chosen["item"]["url"])
+                self.assertEqual(self.request(cropped["url"])[2], b"cropped")
+
     def test_generated_set_is_described_as_learn_shows_it(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory).resolve() / "text"
@@ -1206,12 +1317,13 @@ class ServerTests(unittest.TestCase):
                 "files": {"font": [{"character": "一", "name": "2.svg"}]},
             }
             (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-            with patch("server.generate_study_set", return_value=(folder, manifest)):
+            with program_at(folder.parent), patch("server.generate_study_set", return_value=(folder, manifest)):
                 status, _, body = self.request("/api/generate-symbol-set", "POST", payload={"name": "text"})
             answer = json.loads(body)
             self.assertEqual(status, 200)
             self.assertEqual(answer["set"]["characters"], ["一"])
             self.assertEqual([item["name"] for item in answer["items"]], ["2.svg"])
+            self.assertEqual((answer["folder"], answer["folderPath"]), ("text", str(folder)))
 
     def test_hidden_files_and_folder_lists_are_not_served(self):
         with tempfile.TemporaryDirectory() as directory, patch("server.ROOT", Path(directory)):
@@ -1262,7 +1374,7 @@ class ServerTests(unittest.TestCase):
             status, _, body = self.request(address)
             listed = json.loads(body)
             self.assertEqual(status, 200)
-            self.assertEqual(listed["folder"], str(folder))
+            self.assertEqual((listed["folder"], listed["folderPath"]), (str(folder), str(folder)))
             self.assertEqual(
                 [(item["folder"], item["name"]) for item in listed["items"]],
                 [(str(folder), "symbol.png")],

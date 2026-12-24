@@ -23,6 +23,7 @@ from server_library import (
     decode_image_data_url,
     file_url,
     file_version,
+    folder_name,
     list_library_items,
     make_item,
     refuse_unreadable_name,
@@ -403,7 +404,11 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
                 folder = resolve_study_set_folder(raw_folder)
             else:
                 folder = resolve_folder(raw_folder)
-            payload = {"folder": str(folder), "items": list_library_items(folder)}
+            payload = {
+                "folder": folder_name(folder),
+                "folderPath": str(folder),
+                "items": list_library_items(folder),
+            }
         except Exception as error:
             self.send_json(400, {"ok": False, "items": [], "error": str(error)})
             return
@@ -448,7 +453,8 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
                 200,
                 {
                     "ok": True,
-                    "folder": str(folder.resolve()),
+                    "folder": folder_name(folder),
+                    "folderPath": str(folder.resolve()),
                     "manifest": manifest,
                     # What Learn shows for this set: without the characters no font had.
                     "set": describe_study_set(folder),
@@ -513,7 +519,7 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
     def select_folder(self):
         try:
             selected = select_image_folder(*self.dialog_options(), client=self.connection)
-            folder = str(resolve_folder(selected)) if selected else ""
+            folder = folder_name(resolve_folder(selected)) if selected else ""
             self.send_json(200, {"ok": True, "folder": folder})
         except DialogAbandoned as gone:
             self.log_error("%s", gone)
@@ -528,7 +534,8 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
                 return
 
             file_path = resolve_selected_library_file(selected)
-            self.send_json(200, {"ok": True, "folder": str(file_path.parent), "item": make_item(file_path)})
+            item = make_item(file_path)
+            self.send_json(200, {"ok": True, "folder": item["folder"], "item": item})
         except DialogAbandoned as gone:
             self.log_error("%s", gone)
         except Exception as error:
@@ -576,11 +583,12 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
                 expected_version=str(payload.get("version") or ""),
             )
             stat = output_path.stat()
+            named = folder_name(folder)
             self.send_json(
                 200,
                 {
                     "ok": True,
-                    "folder": str(folder),
+                    "folder": named,
                     "name": output_path.name,
                     "archivedPath": str(archived_path),
                     # The page must not cut the path text itself: on Linux a backslash is
@@ -593,7 +601,7 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
                     "mtime": stat.st_mtime,
                     "size": stat.st_size,
                     "version": file_version(output_path),
-                    "url": file_url(folder, output_path.name),
+                    "url": file_url(named, output_path.name),
                 },
             )
         except Exception as error:

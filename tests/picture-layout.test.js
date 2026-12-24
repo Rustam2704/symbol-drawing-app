@@ -239,6 +239,22 @@ test("an earlier record that tells less of the file belongs to the file it names
   assert.equal(unversioned.layout.current.offsetX, 0);
 });
 
+test("an earlier record that holds the full path of the folder belongs to the file there", () => {
+  const place = { crop: AREA, fit: UPRIGHT, zoom: 1, offsetX: 40, offsetY: 80 };
+  const live = makePicture("a.png");
+  live.item = { ...live.item, folder: "images", folderPath: "/program/images" };
+  const open = (folder) => {
+    const strokes = [{}];
+    const pad = createPad({ strokes });
+    pad.layout.restore([{ item: { ...makeItem("a.png"), folder }, page: 1, place, strokes }]);
+    pad.open(live);
+    return pad.layout.list(strokes)[0].item.folder === "images" ? placeOf(pad.layout) : null;
+  };
+  assert.deepEqual(open("/program/images"), place, "from here on the folder has its name");
+  assert.deepEqual(open("images"), place);
+  assert.equal(open("/other/images"), null);
+});
+
 test("the moved picture keeps its middle when its size changes", () => {
   const { layout, open } = createPad();
   open(makePicture("a.png"));

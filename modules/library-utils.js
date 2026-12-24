@@ -25,6 +25,12 @@ export function createApiUrl(path, params = {}, origin = window.location.origin)
   return `${url.pathname}${url.search}`;
 }
 
+// Whether the folder of a record is the one the item lies in. Records of earlier versions hold the
+// full path instead of the folder's name.
+export function isFolderOfItem(folder, item) {
+  return folder === item.folder || (Boolean(item.folderPath) && folder === item.folderPath);
+}
+
 export function isSameFile(first, second) {
   return Boolean(first && second)
     && first.source === second.source

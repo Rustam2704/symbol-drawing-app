@@ -59,6 +59,33 @@ test("reading again without a name means the wanted folder, also while it is sti
   assert.equal(later.fromLink, false);
 });
 
+test("the server's name of the folder is asked for and remembered, its path is only shown", () => {
+  const folders = createFolderChoice({ rememberedFolder: "/former/images" });
+  assert.equal(folders.wantedPath, "");
+  const first = folders.begin({ folder: folders.remembered });
+  assert.equal(folders.wantedPath, "/former/images");
+  first.succeed("images", { path: "/program/images" });
+  assert.equal(folders.wanted, "images");
+  assert.equal(folders.remembered, "images");
+  assert.equal(folders.wantedPath, "/program/images");
+
+  const again = folders.begin();
+  assert.equal(again.folder, "images");
+  assert.equal(folders.wantedPath, "/program/images", "the same folder is read again");
+  again.fail();
+
+  const typed = folders.begin({ folder: "/program/study-sets/Lesson" });
+  assert.equal(folders.wanted, "/program/study-sets/Lesson");
+  assert.equal(folders.wantedPath, "/program/study-sets/Lesson");
+  typed.fail();
+  assert.equal(folders.wanted, "images");
+  assert.equal(folders.wantedPath, "/program/images");
+
+  folders.begin({ folder: "" }).succeed("Lesson", { isPath: false });
+  assert.equal(folders.wantedPath, "Lesson");
+  assert.equal(folders.remembered, "images");
+});
+
 test("after a failure the folder that was read last is wanted again", () => {
   const folders = createOpened("/a");
   folders.begin({ folder: "/missing" }).fail();
