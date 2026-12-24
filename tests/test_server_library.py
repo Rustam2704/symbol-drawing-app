@@ -254,10 +254,10 @@ class ServerLibraryTests(unittest.TestCase):
                     (pictures / "x.gif").write_bytes(b"content")
                     make_item = server_library.make_item
 
-                    def cropped(path):
+                    def cropped(path, place=None):
                         if path.name == "x.gif":
                             path.rename(path.with_suffix(".png"))
-                        return make_item(path)
+                        return make_item(path, place)
 
                     with patch("server_library.make_item", side_effect=cropped):
                         self.assertEqual([item["name"] for item in list_library_items(folder)], ["x.png"])
@@ -288,10 +288,10 @@ class ServerLibraryTests(unittest.TestCase):
                 readings.append(None)
                 return iter([folder / "gone.png", folder / "stays.png"])
 
-            def vanishing(path):
+            def vanishing(path, place=None):
                 if path.name == "gone.png":
                     path.unlink()
-                return make_item(path)
+                return make_item(path, place)
 
             with (
                 patch.object(Path, "iterdir", autospec=True, side_effect=names),
@@ -974,7 +974,7 @@ class ServerLibraryTests(unittest.TestCase):
             hold = server_library.hold
             calls = []
 
-            def vanishing(path):
+            def vanishing(path, place=None):
                 calls.append(path)
                 if len(calls) == 1:
                     # Another crop has failed and removed the folder it had made.
@@ -1003,10 +1003,10 @@ class ServerLibraryTests(unittest.TestCase):
                 (folder / name).write_bytes(b"content")
             make_item = server_library.make_item
 
-            def vanishing(path):
+            def vanishing(path, place=None):
                 if path.name == "gone.png":
                     path.unlink()
-                return make_item(path)
+                return make_item(path, place)
 
             with patch("server_library.make_item", side_effect=vanishing):
                 self.assertEqual([item["name"] for item in list_library_items(folder)], ["symbol.png"])

@@ -1,5 +1,6 @@
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
+import errno
 import hashlib
 import json
 import os
@@ -45,7 +46,9 @@ from symbol_library import (
     resolve_study_set_folder,
 )
 
-PORT = int(os.environ.get("PORT", "5173"))
+# Zero for what is no number of a port: main() says so, an import of this file goes on.
+PORT_ASKED = os.environ.get("PORT", "5173")
+PORT = int(PORT_ASKED) if PORT_ASKED.isascii() and PORT_ASKED.isdigit() else 0
 # For the whole question to whatever holds the port, and for all of its answer.
 HOLDER_SECONDS = 2
 HOLDER_BYTES = 64 * 1024
@@ -678,28 +681,37 @@ def ask_port_holder(port):
 def leave_taken_port(error, identity):
     """End a start that did not get the port, saying what holds it."""
     holder = ask_port_holder(PORT)
+    if holder is None and error.errno != errno.EADDRINUSE:
+        # Not taken, as far as anyone can tell: forbidden (a port below 1024) or no such address.
+        sys.exit(
+            f"Port {PORT} cannot be used ({error.strerror}). Start the app on another port: "
+            f"PORT={PORT + 1 if PORT >= 1024 else 5173} ./start-app.sh"
+        )
     if holder is None:
         sys.exit(
             f"Port {PORT} is not free ({error.strerror}): an older copy of the drawing app "
             "or another program holds it. Stop it and start the app again."
         )
-    if holder["stale"] or holder["code"] != identity.code:
-        sys.exit(
-            f"An older version of the drawing app (process {holder['pid']}) holds port {PORT}: "
-            "the program's files were changed after it was started. Stop it and start the app again."
-        )
-    # The same program in another folder has other pictures and other sets.
+    # First of all: the program in another folder has other pictures and other sets, and its
+    # code is its own business.
     if Path(holder["root"]).resolve() != ROOT.resolve():
         sys.exit(
             f"Another copy of the drawing app (folder {holder['root']}, process {holder['pid']}) "
             f"holds port {PORT}. Stop it, or start this one on another port: "
             f"PORT={PORT + 1} ./start-app.sh"
         )
+    if holder["stale"] or holder["code"] != identity.code:
+        sys.exit(
+            f"An older version of the drawing app (process {holder['pid']}) holds port {PORT}: "
+            "the program's files were changed after it was started. Stop it and start the app again."
+        )
     say(f"The drawing app is already running: http://127.0.0.1:{PORT}", sys.stdout)
     sys.exit(0)
 
 
 def main():
+    if not 0 < PORT < 65536:
+        sys.exit(f"PORT must be a number from 1 to 65535, not {PORT_ASKED!r}.")
     os.chdir(ROOT)
     # Read before the port is asked for: a file of the program that cannot be read is an
     # error of its own, not a taken port.

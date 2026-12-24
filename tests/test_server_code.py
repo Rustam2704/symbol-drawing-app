@@ -225,6 +225,57 @@ class SecondStartTests(unittest.TestCase):
         )
         self.assertEqual(printed, [])
 
+    def test_another_folder_is_another_copy_whatever_its_code(self, _chdir):
+        folder, _ = fake_program(self)
+        for more in ({"code": "other", "stale": False}, {"code": "other", "stale": True}):
+            with self.subTest(more=more):
+                holder = self.holder({"ok": True, "pid": 4321, "root": str(folder), **more})
+                message, _ = self.start_against(holder)
+                self.assertTrue(
+                    message.startswith(f"Another copy of the drawing app (folder {folder}, process 4321)"),
+                    message,
+                )
+
+    def test_a_port_that_is_refused_is_not_called_taken(self, _chdir):
+        refusal = PermissionError(13, "Permission denied")
+        with (
+            patch("server.PORT", 80),
+            patch("server.DrawingAppServer", side_effect=refusal),
+            patch("server.ask_port_holder", return_value=None),
+            self.assertRaises(SystemExit) as ended,
+        ):
+            server.main()
+        self.assertEqual(
+            ended.exception.code,
+            "Port 80 cannot be used (Permission denied). Start the app on another port: "
+            "PORT=5173 ./start-app.sh",
+        )
+
+    def test_a_refused_port_that_a_copy_holds_is_taken_by_it(self, _chdir):
+        # Windows refuses a port that another program holds for itself alone.
+        folder, _ = fake_program(self)
+        answer = {"ok": True, "code": "other", "stale": False, "pid": 4321, "root": str(folder)}
+        with (
+            patch("server.DrawingAppServer", side_effect=PermissionError(13, "Permission denied")),
+            patch("server.ask_port_holder", return_value=answer),
+            self.assertRaises(SystemExit) as ended,
+        ):
+            server.main()
+        self.assertTrue(ended.exception.code.startswith("Another copy of the drawing app"))
+
+    def test_what_is_no_port_is_said_before_anything_is_done(self, _chdir):
+        for port, asked in ((0, "abc"), (0, "-5"), (70000, "70000"), (0, "0"), (0, "٥١٧٣")):
+            with (
+                self.subTest(asked=asked),
+                patch("server.PORT", port),
+                patch("server.PORT_ASKED", asked),
+                patch("server.code_identity") as identity,
+                self.assertRaises(SystemExit) as ended,
+            ):
+                server.main()
+            self.assertEqual(ended.exception.code, f"PORT must be a number from 1 to 65535, not {asked!r}.")
+            identity.assert_not_called()
+
     def test_the_own_code_that_cannot_be_read_is_not_a_taken_port(self, _chdir):
         with (
             patch("server.code_identity", side_effect=PermissionError(13, "Permission denied")),
@@ -271,6 +322,32 @@ class PortQuestionTests(unittest.TestCase):
         started = time.monotonic()
         self.assertIsNone(server.ask_port_holder(listener.getsockname()[1]))
         self.assertLess(time.monotonic() - started, 4)
+
+    def test_an_answer_that_is_wrong_in_one_thing_only_says_nothing(self):
+        perfect = {"ok": True, "code": "c", "stale": False, "pid": 1, "root": "/r"}
+
+        def asked(answer, status=200):
+            class Answering(Holder):
+                def do_GET(self):
+                    body = json.dumps(answer).encode()
+                    self.send_response(status)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+            holder = serve(self, ThreadingHTTPServer(("127.0.0.1", 0), Answering))
+            return server.ask_port_holder(holder.server_port)
+
+        self.assertEqual(asked(perfect), perfect)
+        for status in (404, 500, 204, 301):
+            with self.subTest(status=status):
+                self.assertIsNone(asked(perfect, status))
+        for name in perfect:
+            with self.subTest(without=name):
+                self.assertIsNone(asked({key: value for key, value in perfect.items() if key != name}))
+        for change in ({"ok": False}, {"ok": 1}, {"ok": "yes"}, {"root": None}, {"root": 5}):
+            with self.subTest(change=change):
+                self.assertIsNone(asked({**perfect, **change}))
 
     def test_a_redirect_is_not_followed(self):
         perfect = {"ok": True, "code": "c", "stale": False, "pid": 1, "root": "/r"}

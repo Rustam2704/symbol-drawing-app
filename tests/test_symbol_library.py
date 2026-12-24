@@ -737,6 +737,8 @@ class SymbolCacheTests(unittest.TestCase):
                 with (
                     patch.object(symbol_library, "STUDY_SETS", sets),
                     patch.object(symbol_library, "_read_only_caches", set()),
+                    # The font of the test has every character but this one.
+                    patch.object(symbol_library, "_font_lacks", lambda _key, _path, character: character == "龘"),
                     patch("sys.stderr") as log,
                 ):
                     folder, manifest = symbol_library.generate_study_set("Lesson", "你", ["font"])
@@ -744,6 +746,10 @@ class SymbolCacheTests(unittest.TestCase):
                     self.assertEqual(len(manifest["files"]["font"]), 1)
                     said = "".join(call.args[0] for call in log.write.call_args_list)
                     self.assertEqual(said.count("cannot be written"), 0 if recorded else 1)
+                    # A character that the font lacks needs no picture: the set is made without it.
+                    folder, manifest = symbol_library.generate_study_set("Lesson", "你龘", ["font"])
+                    self.assertEqual(len(manifest["files"]["font"]), 1)
+                    self.assertEqual(manifest["missing"], {"font": ["龘"]})
                     with self.assertRaises(PermissionError):
                         symbol_library.generate_study_set("Lesson", "好", ["font"])
                     with patch.object(symbol_library, "_DRAWING", symbol_library._DRAWING + 1):

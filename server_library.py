@@ -98,13 +98,18 @@ def folder_name(folder):
     a folder the user has chosen, and the path field shows it. And an earlier version of the program
     does not know a picture by the new name until it is opened again; the strokes stay.
     """
+    return folder_place(folder)[0]
+
+
+def folder_place(folder):
+    """Return the name of a folder and where it lies today, the full path."""
     folder = folder.resolve()
     program = ROOT.resolve()
     if not folder.is_relative_to(program):
-        return str(folder)
+        return str(folder), str(folder)
     name = folder.relative_to(program).as_posix()
     # `resolve_folder` reads "~" at the beginning as a home folder.
-    return str(folder) if name.startswith("~") else name
+    return (str(folder) if name.startswith("~") else name), str(folder)
 
 
 def resolve_named_file(folder, name):
@@ -145,14 +150,14 @@ def type_of(name):
     return FILE_TYPES.get(Path(name).suffix.lower(), "application/octet-stream")
 
 
-def make_item(path):
-    folder = path.parent.resolve()
-    named = folder_name(folder)
+def make_item(path, place=None):
+    """Describe a file; `place` is what `folder_place` says of its folder, where the caller knows it."""
+    named, folder_path = place or folder_place(path.parent)
     stat = path.stat()
     return {
         "name": path.name,
         "folder": named,
-        "folderPath": str(folder),
+        "folderPath": folder_path,
         "url": file_url(named, path.name),
         "type": "pdf" if path.suffix.lower() == ".pdf" else "image",
         "mime": type_of(path.name),
@@ -229,12 +234,15 @@ def _read_folder_items(folder):
     """Return (path, item) for the pictures in the folder, and whether a name disappeared."""
     found = []
     is_outdated = False
+    # One for all: every entry lies in this folder.
+    place = None
     for path in folder.iterdir():
         if path.suffix.lower() not in LIBRARY_EXTENSIONS:
             continue
         try:
             if path.is_file():
-                found.append((path, make_item(path)))
+                place = place or folder_place(folder)
+                found.append((path, make_item(path, place)))
                 continue
         except (OSError, UnicodeEncodeError):
             # One unreadable entry or a name that is not valid text must not hide the others.

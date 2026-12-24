@@ -447,12 +447,17 @@ def _match_cache_to_source(cache_dir, font_path, identity):
     _write_whole(cache_dir / _CACHE_SOURCE, lambda target: target.write(identity))
 
 
-def _use_read_only_cache(font_key, font_path, output, error):
-    """Return the picture of a cache that cannot be written, if it is the right one; else raise."""
+def _use_read_only_cache(font_key, font_path, output, error, character):
+    """Answer from a cache that cannot be written: its picture if it is the right one, None for a
+    character that the font does not contain; raise where a picture would have to be stored."""
+    identity = _source_identity(font_path, _DRAWING)
     recorded = _read_record(output.parent)
     if recorded is None:
         recorded = _source_identity(font_path, _DRAWING_BEFORE_RECORDS)
-    if recorded != _source_identity(font_path, _DRAWING) or not _is_complete_png(output):
+    if recorded != identity or not _is_complete_png(output):
+        # That the font lacks a character is known without storing anything.
+        if _font_lacks((font_key, identity), font_path, character):
+            return None
         raise error
     if font_key not in _read_only_caches:
         _read_only_caches.add(font_key)
@@ -491,18 +496,29 @@ def _render_font_png(font_key, character):
     except OSError as error:
         if not isinstance(error, PermissionError) and error.errno not in _NOT_WRITABLE:
             raise
-        return _use_read_only_cache(font_key, font_path, output, error)
+        return _use_read_only_cache(font_key, font_path, output, error, character)
     return output
 
 
-def _draw_symbol(source_key, font_path, character):
-    from PIL import Image, ImageDraw, ImageFont
+def _open_font(source_key, font_path):
+    from PIL import ImageFont
 
     try:
-        font = ImageFont.truetype(str(font_path), 390)
+        return ImageFont.truetype(str(font_path), 390)
     except OSError as error:
         label = FONT_SOURCES[source_key[0]]["label"]
         raise ValueError(f"The font file of {label} cannot be read: {font_path} ({error})") from error
+
+
+def _font_lacks(source_key, font_path, character):
+    """Whether the font has no drawing of the character."""
+    return not _font_has_glyph(source_key, _open_font(source_key, font_path), character)
+
+
+def _draw_symbol(source_key, font_path, character):
+    from PIL import Image, ImageDraw
+
+    font = _open_font(source_key, font_path)
     if not _font_has_glyph(source_key, font, character):
         return None
 
