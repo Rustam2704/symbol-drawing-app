@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from io import StringIO
 from pathlib import Path
 from threading import Event, Thread
 from types import SimpleNamespace
@@ -54,6 +55,32 @@ class FileLockTests(unittest.TestCase):
             self.assertFalse(self.path.exists())
         with self.assertRaises(RuntimeError), hold(self.path):
             raise RuntimeError("broken")
+        with try_hold(self.path) as lock:
+            self.assertTrue(lock.proves_death)
+
+    def test_error_at_the_release_is_logged_and_the_action_stands(self):
+        close = os.close
+
+        def close_and_complain(descriptor):
+            close(descriptor)
+            raise OSError(errno.EIO, "Input/output error")
+
+        def act():
+            with hold(self.path):
+                return "done"
+
+        with patch("file_lock.os.close", side_effect=close_and_complain) as closing:
+            with patch("sys.stderr", new_callable=StringIO) as log:
+                self.assertEqual(act(), "done")
+                # The error of the action itself is not hidden by the one of the release.
+                with self.assertRaisesRegex(RuntimeError, "broken"), hold(self.path):
+                    raise RuntimeError("broken")
+        self.assertEqual(closing.call_count, 2)
+        lines = log.getvalue().splitlines()
+        self.assertEqual(len(lines), 2)
+        for line in lines:
+            self.assertIn(str(self.path), line)
+            self.assertIn("Input/output error", line)
         with try_hold(self.path) as lock:
             self.assertTrue(lock.proves_death)
 

@@ -56,6 +56,8 @@ function readPicture(picture) {
     scale: areNumbers(parseFloat(picture.scale)) ? picture.scale : null,
     offsetX: areNumbers(picture.offsetX) ? picture.offsetX : 0,
     offsetY: areNumbers(picture.offsetY) ? picture.offsetY : 0,
+    // Not told by a record of the time when any drawing held the fit of the picture.
+    isDrawnOn: picture.isDrawnOn !== false,
   };
 }
 
@@ -86,6 +88,21 @@ function readHead(text) {
   }
 }
 
+// What a stored record is known by: its revision or, when it is damaged or has none, a number made
+// of its whole text.
+function identify(text) {
+  const revision = readHead(text)?.revision;
+  if (isName(revision)) return revision;
+  let first = 0xdeadbeef;
+  let second = 0x41c6ce57;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    first = Math.imul(first ^ code, 2654435761);
+    second = Math.imul(second ^ code, 1597334677);
+  }
+  return `text:${text.length}-${(first >>> 0).toString(36)}-${(second >>> 0).toString(36)}`;
+}
+
 // crypto.randomUUID is missing when the page is opened over plain http from another device.
 function createRevision() {
   return Array.from(crypto.getRandomValues(new Uint32Array(4)), (part) => part.toString(36)).join("-");
@@ -99,9 +116,9 @@ export function createSessionStore({
   getStorages = () => [globalThis.sessionStorage, globalThis.localStorage],
 } = {}) {
   const packedStrokes = new WeakMap();
-  // The strokes this tab read or wrote last, their revision, and the revision of the shared
-  // record that they may replace. The last two differ only while a change of the strokes has
-  // not found room in the shared storage.
+  // The strokes this tab read or wrote last, their revision, and what the shared record that they
+  // may replace is known by. The last two differ only while a change of the strokes has not found
+  // room in the shared storage.
   let held;
   forget();
 
@@ -133,12 +150,11 @@ export function createSessionStore({
     held = { strokes: packAll(strokes), revision, replaces: revision && (saved.replaces || revision) };
   }
 
-  function mayReplace(text) {
+  function mayReplace(text, identity) {
+    if (identity === held.revision || identity === held.replaces) return true;
     const head = readHead(text);
-    if (!head) return false;
-    if (head.revision) return [held.revision, held.replaces].includes(head.revision);
-    // Written before there were revisions.
-    return text.endsWith(`${STROKES_START}${held.strokes}]}`);
+    // Written before there were revisions, but the strokes are the same.
+    return head !== null && !head.revision && text.endsWith(`${STROKES_START}${held.strokes}]}`);
   }
 
   function writeShared(storage, text, isChanged) {
@@ -146,8 +162,11 @@ export function createSessionStore({
     try {
       const present = storage.getItem(KEY);
       if (present !== null) {
-        if (!isChanged && !mayReplace(present)) return "occupied";
-        held.replaces = readHead(present)?.revision || null;
+        const identity = identify(present);
+        if (!isChanged && !mayReplace(present, identity)) return "occupied";
+        // Kept until there is room. It names this one record, so whatever another tab writes
+        // there meanwhile is safe.
+        held.replaces = identity;
       }
       storage.setItem(KEY, text);
       held.replaces = held.revision;

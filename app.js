@@ -178,6 +178,8 @@ const state = {
   // The picture on the pad and the file it came from always change together.
   backgroundImage: null,
   sourceItem: null,
+  // The file that a crop has put in the place of `sourceItem`, until it is on the pad itself.
+  replacement: null,
   crop: null,
   pdfDocument: null,
   pdfPage: 1,
@@ -225,7 +227,10 @@ const history = createHistory();
 const pictureLayout = createPictureLayout();
 const sessionStore = createSessionStore();
 const session = sessionStore.read();
-const folderChoice = createFolderChoice({ rememberedFolder: session?.folder });
+const folderChoice = createFolderChoice({
+  rememberedFolder: session?.folder,
+  canReadPaths: () => state.fileSource === "local",
+});
 let sessionRestored = false;
 // The picture of the last session until it is on the pad again or the user has opened another one.
 let awaitedPicture = null;
@@ -262,6 +267,7 @@ function saveSession() {
           page: state.pdfPage,
           crop: state.crop,
           fit: pictureLayout.current.fit,
+          isDrawnOn: pictureLayout.isDrawnOn(history.current.strokes, getShownPicture()),
           scale: backgroundScaleInput.value,
           offsetX: pictureLayout.current.offsetX,
           offsetY: pictureLayout.current.offsetY,
@@ -361,7 +367,8 @@ function updatePictureLayout(placed = null) {
   if (!state.backgroundImage) return false;
   return pictureLayout.update({
     // While a deleted drawing flies back together it is on the pad already.
-    firstStroke: history.current.strokes[0] || state.activeStroke,
+    strokes: history.current.strokes,
+    isDrawing: Boolean(state.activeStroke),
     visibleArea: getVisibleArea(),
     picture: getShownPicture(),
     zoom: backgroundScaleSlider.value,
@@ -881,7 +888,9 @@ function updateCropButtons() {
   const item = state.sourceItem;
   const isReadOnly = item?.source === "browser" && !browserFiles.canWrite(item);
   cropButton.disabled = !state.backgroundImage;
-  fileCropButton.disabled = !state.backgroundImage || !canCropSourceItem(item) || isReadOnly;
+  // The file of a picture that waits for its replacement is not there any more.
+  fileCropButton.disabled = !state.backgroundImage || !canCropSourceItem(item) || isReadOnly
+    || Boolean(state.replacement);
   fileCropButton.title = state.backgroundImage && canCropSourceItem(item) && isReadOnly ? READ_ONLY_MESSAGE : "";
 }
 
@@ -951,10 +960,12 @@ function undoLastStroke() {
 }
 
 function finishActiveStroke() {
-  if (!state.activeStroke) return;
-  state.activeStroke.complete = true;
+  const stroke = state.activeStroke;
+  if (!stroke) return;
+  stroke.complete = true;
   state.activeStroke = null;
   state.lastPoint = null;
+  if (state.backgroundImage) pictureLayout.rememberFit(stroke, getShownPicture());
   recordHistory("draw");
   drawStrokeLayer();
 }
@@ -1020,15 +1031,19 @@ function startDrawing(event) {
     points: [point],
   };
   state.strokes = [...state.strokes, state.activeStroke];
-  refitPicture();
   drawStrokeLayer();
+}
+
+// The one rule for the pad and the crop dialogs: with the mouse, a drag lasts as long as the left
+// button is down. While another button is held, its release is reported as a move.
+function isEndOfMouseDrag(event) {
+  return event.pointerType === "mouse" && !(event.buttons & 1);
 }
 
 function continueDrawing(event) {
   if (event.pointerId !== state.activePointer?.id) return;
   event.preventDefault();
-  // While another mouse button is held, the release of the left one is reported as a move.
-  if (state.activePointer.type === "mouse" && !(event.buttons & 1)) {
+  if (isEndOfMouseDrag(event)) {
     stopDrawing(event);
     return;
   }
@@ -1141,10 +1156,14 @@ function setFileSource(source) {
 function applyLoadedBackground(image, item, saved = null) {
   awaitedPicture = null;
   state.backgroundImage = image;
+  // The replaced file itself may arrive once more, if it was on its way when the crop was saved.
+  if (item === state.replacement || !isSameFile(item, state.sourceItem)) state.replacement = null;
   state.sourceItem = item;
   state.crop = saved?.crop || null;
   if (saved?.scale) backgroundScaleSlider.set(saved.scale);
-  if (saved?.fit && saved.firstStroke) pictureLayout.rememberFit(saved.firstStroke, getShownPicture(), saved.fit);
+  if (saved?.fit && saved.isDrawnOn && saved.firstStroke) {
+    pictureLayout.rememberFit(saved.firstStroke, getShownPicture(), saved.fit);
+  }
   updatePictureLayout({ fit: saved?.fit, offsetX: saved?.offsetX || 0, offsetY: saved?.offsetY || 0 });
   state.showBackground = true;
   updateToggleButtons();
@@ -1152,6 +1171,24 @@ function applyLoadedBackground(image, item, saved = null) {
   drawBackgroundLayer();
   if (cropDialog.open) showCropDialogPicture();
   saveSession();
+}
+
+function removePicture() {
+  state.backgroundImage = null;
+  state.sourceItem = null;
+  state.replacement = null;
+  state.crop = null;
+  if (cropDialog.open) cropDialog.close();
+  updateCropButtons();
+  drawBackgroundLayer();
+  saveSession();
+}
+
+// The pad never keeps a picture whose file was replaced by a crop: it takes the new file as soon
+// as no other choice is on its way. To be called after the crop and when a file that was chosen has
+// been loaded or has failed.
+async function renewPicture() {
+  if (state.replacement && !padRequestGate.isPending) await loadLibraryItem(state.replacement);
 }
 
 async function readItemImage(item) {
@@ -1202,9 +1239,16 @@ async function loadLibraryItem(item, { choice = choosePicture(), saved = null } 
     libraryPanel.closePages();
     applyLoadedBackground(image, item, saved);
   } catch (error) {
-    if (choice.isCurrent() && error.name !== "AbortError") reportError(error);
+    if (!choice.isCurrent()) return;
+    if (isSameFile(item, state.replacement)) {
+      removePicture();
+      reportError(`The cropped picture is saved but could not be loaded, so the pad is without a picture. ${getErrorMessage(error)}`);
+    } else if (error.name !== "AbortError") {
+      reportError(error);
+    }
   } finally {
     choice.end();
+    await renewPicture();
   }
 }
 
@@ -1401,16 +1445,22 @@ async function saveFileCrop() {
       ? await browserFiles.saveCrop(job.item, dataUrl)
       : await saveCropOnServer(job.item, dataUrl);
 
-    if (fileCropState.job === job) fileCropDialog.close();
+    // Also a dialog that was closed and opened again meanwhile: its file has been replaced, too.
+    if (isSameFile(fileCropState.job?.item, job.item)) fileCropDialog.close();
     const [archiveFolder, archiveName] = saved.archivedPath.split(/[\\/]/).slice(-2);
     showNotice(
       `Cropped. The original is kept in the folder ${archiveFolder} as ${archiveName}.`
       + (saved.leftover ? ` ${saved.leftover} is in use and could not be removed.` : ""),
     );
+    // From here on nobody can choose the replaced file: neither in the list nor from the pad.
+    state.libraryItems = state.libraryItems.map((item) => (isSameFile(item, job.item) ? saved.item : item));
+    libraryPanel.updateFolder();
     // Another picture may be on the pad by now, or chosen and still on its way there.
-    if (!padRequestGate.isPending && isSameFile(state.sourceItem, job.item)) {
-      await loadLibraryItem(saved.item);
+    if (isSameFile(state.sourceItem, job.item)) {
+      state.replacement = saved.item;
+      updateCropButtons();
     }
+    await renewPicture();
     await readFolder();
   } catch (error) {
     reportError(error);
@@ -1480,6 +1530,8 @@ function openFolder(choice) {
 async function readFolder(choice) {
   const reading = folderChoice.begin(choice);
   updateFolderDisplay();
+  // A path, but no server that could read it.
+  if (!reading) return "failed";
 
   try {
     const isBrowser = state.fileSource === "browser";
@@ -1487,6 +1539,12 @@ async function readFolder(choice) {
       ? await browserFiles.scan()
       : await libraryApi.listImages(reading.folder, { signal: reading.signal, fromLink: reading.fromLink });
     if (!reading.isCurrent()) return "replaced";
+    if (!result) {
+      // Nothing has been chosen in the browser's own window yet.
+      reading.fail();
+      updateFolderDisplay();
+      return "failed";
+    }
     reading.succeed(result.folder, { isPath: !isBrowser });
     state.serverAnswered ||= !isBrowser;
     state.libraryItems = result.items;
@@ -1716,6 +1774,10 @@ cropCanvas.addEventListener("pointermove", (event) => {
   }
 
   event.preventDefault();
+  if (isEndOfMouseDrag(event)) {
+    endCropSelection(event);
+    return;
+  }
   cropState.frame.drag(getCropPoint(event), cropState.previewRect, 6);
   drawCropPreview();
 });
@@ -1756,6 +1818,10 @@ fileCropCanvas.addEventListener("pointermove", (event) => {
   }
 
   event.preventDefault();
+  if (isEndOfMouseDrag(event)) {
+    endFileCropSelection(event);
+    return;
+  }
   const smallestSide = 8 * (window.devicePixelRatio || 1);
   fileCropState.frame.drag(getFileCropPoint(event), fileCropState.previewRect, smallestSide);
   drawFileCropPreview();
@@ -1828,18 +1894,23 @@ function restoreDrawing(session) {
   drawStrokeLayer();
 }
 
+// Answers whether the list shows the folder of a link.
 async function openFirstFolder(session) {
   const linkedFolder = new URLSearchParams(window.location.search).get("folder");
   if (linkedFolder) {
     // Only this visit was asked for by the link; a later reload continues where the user was.
     window.history.replaceState(null, "", window.location.pathname);
+    const usualSort = state.librarySort;
     // The names of a generated set begin with the numbers of its characters in the text.
     state.librarySort = "name";
-    if (await openFolder({ folder: linkedFolder, fromLink: true }) !== "failed") return;
+    const linkResult = await readFolder({ folder: linkedFolder, fromLink: true });
+    if (linkResult !== "failed") return linkResult === "read";
+    state.librarySort = usualSort;
   }
 
   const result = await readFolder({ folder: session?.folder || "" });
-  if (result === "failed" && session?.folder && state.fileSource === "local") await readFolder({ folder: "" });
+  if (result === "failed" && session?.folder) await readFolder({ folder: "" });
+  return false;
 }
 
 // The picture belongs to the drawing, whichever folder the list shows. Its choice dates from the
@@ -1887,4 +1958,9 @@ restoreDrawing(session);
 updateUndoButton();
 sessionRestored = true;
 const firstPicture = choosePicture();
-openFirstFolder(session).then(() => restorePicture(session?.picture, session?.strokes[0], firstPicture));
+openFirstFolder(session).then((isLinkOpen) => {
+  // Whoever followed a link wants to see its folder: the pages of a restored PDF do not take its
+  // place. A link that did not open is no choice, and the panel shows what the session had.
+  const choice = isLinkOpen ? { ...firstPicture, showPages() {} } : firstPicture;
+  return restorePicture(session?.picture, session?.strokes[0], choice);
+});

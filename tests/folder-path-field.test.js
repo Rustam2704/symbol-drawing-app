@@ -3,14 +3,16 @@ import test from "node:test";
 
 import { createFolderPathField } from "../modules/folder-path-field.js";
 
-function createHarness(folder) {
+function createHarness(folder, { textBefore = "", hasFocus = false } = {}) {
   const listeners = {};
   const input = {
-    value: "",
+    value: textBefore,
+    ownerDocument: {},
     addEventListener(type, listener) { listeners[type] = listener; },
     select() {},
     blur() { listeners.blur(); },
   };
+  if (hasFocus) input.ownerDocument.activeElement = input;
   const harness = { folder, input, chosen: [] };
   harness.field = createFolderPathField({
     input,
@@ -52,6 +54,30 @@ test("a changed path is chosen, also the former one while another folder is want
   assert.deepEqual(harness.chosen, []);
   harness.press("Enter");
   assert.deepEqual(harness.chosen, ["/folder-a"]);
+});
+
+test("a field entered before its owner started chooses only what is changed from then on", () => {
+  for (const textBefore of ["", "/ho…res", "/typed-before"]) {
+    const harness = createHarness("/folder-a", { textBefore, hasFocus: true });
+    harness.field.show();
+    assert.equal(harness.input.value, textBefore);
+    harness.input.blur();
+    assert.deepEqual(harness.chosen, []);
+    assert.equal(harness.input.value, "er-a");
+  }
+
+  const harness = createHarness("/folder-a", { textBefore: "/fold", hasFocus: true });
+  harness.input.value = "/folder-b";
+  harness.press("Enter");
+  assert.deepEqual(harness.chosen, ["/folder-b"]);
+});
+
+test("leaving a field whose entry was not seen chooses nothing", () => {
+  const harness = createHarness("/home/pictures");
+  harness.field.show();
+  harness.input.blur();
+  assert.deepEqual(harness.chosen, []);
+  assert.equal(harness.input.value, "ures");
 });
 
 test("an empty path and the wanted folder itself choose nothing", () => {

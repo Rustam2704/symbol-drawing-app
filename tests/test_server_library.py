@@ -116,6 +116,18 @@ class ServerLibraryTests(unittest.TestCase):
             manifest.write_text(json.dumps({"characters": ["一"], "files": files}), encoding="utf-8")
             self.assertEqual([item["name"] for item in list_library_items(folder)], ["a.svg"])
 
+    def test_archive_named_as_a_font_is_not_listed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            for name in ("font", ARCHIVE_FOLDER):
+                (folder / name).mkdir()
+                (folder / name / f"{name}.svg").write_bytes(b"content")
+            files = {"font": [], ARCHIVE_FOLDER: []}
+            (folder / "manifest.json").write_text(
+                json.dumps({"characters": [], "files": files}), encoding="utf-8"
+            )
+            self.assertEqual([item["name"] for item in list_library_items(folder)], ["font.svg"])
+
     @unittest.skipIf(os.name == "nt", "links and such rights are different on Windows")
     def test_set_lists_only_its_own_font_folders_that_can_be_read(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -266,6 +278,22 @@ class ServerLibraryTests(unittest.TestCase):
                     save_cropped_image(folder, image, "image/png", b"cropped")
             self.assertEqual(image.read_bytes(), b"original")
             self.assertEqual([path.name for path in folder.iterdir()], ["symbol.png"])
+
+    def test_crop_without_a_lock_file_removes_only_an_archive_folder_of_its_own(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            image = folder / "symbol.png"
+            image.write_bytes(b"original")
+            with patch("server_library.hold", side_effect=PermissionError("no lock file")):
+                with self.assertRaisesRegex(PermissionError, "no lock file"):
+                    save_cropped_image(folder, image, "image/png", b"cropped")
+                self.assertEqual(names_in(folder), ["symbol.png"])
+
+                (folder / ARCHIVE_FOLDER).mkdir()
+                with self.assertRaisesRegex(PermissionError, "no lock file"):
+                    save_cropped_image(folder, image, "image/png", b"cropped")
+                self.assertEqual(names_in(folder), [ARCHIVE_FOLDER, "symbol.png"])
+            self.assertEqual(image.read_bytes(), b"original")
 
     def test_crop_that_cannot_be_put_in_place_leaves_no_copies(self):
         for name, call in (("symbol.png", os.replace), ("symbol.svg", os.link)):

@@ -71,8 +71,7 @@ export function queryAppElements(documentRef = document) {
   elements.personalThemeButtons = Array.from(
     documentRef.querySelectorAll(".personal-theme-colors [data-theme-color]"),
   );
-  elements.rangeInputs = Array.from(documentRef.querySelectorAll('input[type="range"]'));
-  if (!elements.colorSwatches.length || elements.personalThemeButtons.length !== 7 || !elements.rangeInputs.length) {
+  if (!elements.colorSwatches.length || elements.personalThemeButtons.length !== 7) {
     throw new Error("Required application control groups were not found.");
   }
   return elements;

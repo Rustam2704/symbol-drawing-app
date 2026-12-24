@@ -72,6 +72,7 @@ test("parts that cannot be used are left out and the strokes stay", () => {
   const picture = {
     name: "symbol.png", folder: "images", type: "image", page: 1, scale: "0.4", offsetX: 5, offsetY: -3,
     crop: { x: 0, y: 0, width: 10, height: 10 }, fit: { width: 1000, height: 600 }, version: "18f-2a-7",
+    isDrawnOn: false,
   };
   const colours = { penTheme: "current", penColor: "#1f1d1a", recentColors: ["#1f1d1a", "#237c6b", "#b3342d"] };
   store.write({ ...drawing(), ...colours, picture });
@@ -79,11 +80,11 @@ test("parts that cannot be used are left out and the strokes stay", () => {
 
   store.write({
     ...drawing(), folder: 7, penTheme: "toString", penColor: "red", recentColors: ["#1f1d1a"],
-    picture: { ...picture, fit: {}, offsetX: "5", version: 7 },
+    picture: { ...picture, fit: {}, offsetX: "5", version: 7, isDrawnOn: undefined },
   });
   assert.deepEqual(store.read(), {
     folder: "", strokes: RESTORED_STROKES, penTheme: null, penColor: null, recentColors: null,
-    picture: { ...picture, fit: null, offsetX: 0, version: null },
+    picture: { ...picture, fit: null, offsetX: 0, version: null, isDrawnOn: true },
   });
 
   store.write({ ...drawing(), picture: { name: "symbol.png" } });
@@ -227,6 +228,45 @@ test("a drawing that waits for room does not replace what another tab drew meanw
   const { store: reloaded, session } = reload();
   assert.equal(reloaded.write({ folder: "images", strokes: session.strokes }).nextOpening, "occupied");
   assert.equal(recordOf(shared).strokes.length, 3);
+});
+
+test("a drawing waits for room also in place of a record that has no revision", (t) => {
+  t.mock.method(console, "warn", () => {});
+  const withoutRevision = [
+    "{",
+    '{"format":2,"revision":"a","strokes":[]}',
+    JSON.stringify({ format: 1, folder: "images", strokes: [recordOfStroke()] }),
+  ];
+  const failed = { reload: "kept", nextOpening: "failed" };
+  for (const earlier of withoutRevision) {
+    for (const anotherTabDraws of [false, true]) {
+      const { shared, openTab } = browser();
+      shared.setItem("symbolPracticeSession", earlier);
+      const { store, session, reload } = openTab();
+      const other = openTab();
+      const accept = shared.setItem;
+      shared.setItem = refuse;
+
+      const strokes = addStroke(session?.strokes);
+      assert.deepEqual(store.write({ folder: "images", strokes }), failed);
+      assert.deepEqual(store.write({ folder: "other", strokes }), failed);
+      const { store: reloaded, session: kept } = reload();
+      assert.deepEqual(reloaded.write({ folder: "other", strokes: kept.strokes }), failed);
+      assert.equal(shared.getItem("symbolPracticeSession"), earlier);
+
+      shared.setItem = accept;
+      if (anotherTabDraws) {
+        // The same length and nearly the same text: only the record that was there may be replaced.
+        shared.setItem("symbolPracticeSession", `${earlier.slice(0, -1)} `);
+        assert.equal(store.write({ folder: "other", strokes }).nextOpening, "occupied");
+        other.store.write({ folder: "images", strokes: addStroke(strokes, 200) });
+      }
+      const expected = anotherTabDraws ? "occupied" : "kept";
+      assert.equal(reloaded.write({ folder: "other", strokes: kept.strokes }).nextOpening, expected);
+      assert.equal(store.write({ folder: "other", strokes }).nextOpening, expected);
+      assert.equal(recordOf(shared).strokes.length, strokes.length + (anotherTabDraws ? 1 : 0));
+    }
+  }
 });
 
 test("a full tab storage gives up its record only for the same drawing in the shared one", (t) => {

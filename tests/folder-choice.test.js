@@ -15,16 +15,36 @@ test("the folder that is being read is the wanted one, and the last one entered 
   assert.equal(folders.wanted, "/b");
   assert.equal(folders.isReading, true);
 
-  const third = folders.begin({ folder: "/a" });
+  const third = folders.begin({ folder: "/c" });
   assert.equal(second.signal.aborted, true);
-  second.succeed("/b");
   second.fail();
-  assert.equal(folders.wanted, "/a");
+  assert.equal(folders.wanted, "/c");
+  second.succeed("/b");
+  assert.equal(folders.wanted, "/c");
   assert.equal(folders.isReading, true);
 
-  third.succeed("/a");
-  assert.equal(folders.wanted, "/a");
+  third.succeed("/c");
+  assert.equal(folders.wanted, "/c");
   assert.equal(folders.isReading, false);
+});
+
+test("where nobody can read a path, a choice by path changes nothing", () => {
+  let hasServer = true;
+  const folders = createFolderChoice({ rememberedFolder: "/last", canReadPaths: () => hasServer });
+  folders.begin({ folder: "/last" }).fail();
+  hasServer = false;
+  assert.equal(folders.begin({ folder: "/typed" }), null);
+  assert.equal(folders.wanted, "");
+  assert.equal(folders.isReading, false);
+
+  // What the browser's own window has opened is read again, and a path does not stop that.
+  const chosen = folders.begin();
+  assert.equal(folders.begin({ folder: "/typed" }), null);
+  assert.equal(chosen.isCurrent(), true);
+  chosen.succeed("Lesson", { isPath: false });
+  assert.equal(folders.begin({ folder: "/typed" }), null);
+  assert.equal(folders.wanted, "Lesson");
+  assert.equal(folders.remembered, "/last");
 });
 
 test("reading again without a name means the wanted folder, also while it is still being read", () => {
@@ -52,6 +72,9 @@ test("the remembered folder gives way only to a folder that has been read", () =
   assert.equal(folders.remembered, "/last");
   linked.fail();
   assert.equal(folders.remembered, "/last");
+  folders.begin({ folder: "/set", fromLink: true }).succeed("/sets/set");
+  assert.equal(folders.remembered, "/sets/set");
+  folders.begin({ folder: "/last" }).succeed("/last");
   folders.begin({ folder: "" }).succeed("Selected files", { isPath: false });
   assert.equal(folders.wanted, "Selected files");
   assert.equal(folders.remembered, "/last");

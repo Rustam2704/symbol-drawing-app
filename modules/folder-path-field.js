@@ -10,17 +10,26 @@ export function createFolderPathField({ input, getFolder, shorten, onChoose }) {
     if (!isEntered) input.value = shorten(getFolder());
   }
 
-  input.addEventListener("focus", () => {
+  function noteEntry() {
     isEntered = true;
-    input.value = getFolder();
     textAtEntry = input.value;
+  }
+
+  // The page can be used before its scripts run. What stands in the field by now may be the user's
+  // own text: it stays, and only what is changed from here on is a choice.
+  if (input.ownerDocument.activeElement === input) noteEntry();
+
+  input.addEventListener("focus", () => {
+    input.value = getFolder();
+    noteEntry();
     input.select();
   });
 
   input.addEventListener("blur", () => {
+    const isChanged = isEntered && input.value !== textAtEntry;
     isEntered = false;
     const folder = input.value.trim();
-    if (input.value !== textAtEntry && folder && folder !== getFolder()) onChoose(folder);
+    if (isChanged && folder && folder !== getFolder()) onChoose(folder);
     else show();
   });
 

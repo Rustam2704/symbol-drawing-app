@@ -165,6 +165,23 @@ test("a generated set shows the pictures of all its fonts and crops each in its 
   assert.deepEqual(await set.directories.get("yozai").texts(), { "001.png": "cropped" });
 });
 
+test("nothing is read before something has been chosen", async () => {
+  const cancelled = createBrowserFiles({
+    windowRef: {},
+    documentRef: {
+      createElement: () => ({
+        addEventListener(type, listener) { if (type === "cancel") this.cancel = listener; },
+        click() { this.cancel(); },
+      }),
+    },
+    urlApi: { createObjectURL: () => assert.fail("there is no file"), revokeObjectURL() {} },
+  });
+  assert.equal(await cancelled.scan(), null);
+  assert.equal(await cancelled.chooseFiles(), false);
+  assert.equal(await cancelled.chooseFolder(), false);
+  assert.equal(await cancelled.scan(), null);
+});
+
 test("only the newest of two scans keeps its addresses", async () => {
   const { browserFiles, revoked } = createHarness([memoryDirectory("practice", { "symbol.png": "png" })]);
   await browserFiles.chooseFolder();

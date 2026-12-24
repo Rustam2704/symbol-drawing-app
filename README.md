@@ -24,15 +24,19 @@ The command runs the JavaScript unit tests and Python server tests. Browser-leve
 - `app.js` — application state, orchestration, drawing input, and top-level event wiring.
 - `modules/history.js` — undo steps (the last 200); steps share the finished strokes, which never change.
 - `modules/stroke-layer.js` — finished strokes drawn once into their own layer, so that a new stroke does not redraw them.
+- `modules/picture-layout.js` — size and place of the picture on the pad: it follows the window until something is drawn on it.
 - `modules/session-store.js` — the drawing, pen colours, folder and open picture, kept across a reload and a closed tab.
+- `modules/range-slider.js` — a slider, the value its position stands for, and its label.
+- `modules/folder-choice.js`, `modules/folder-path-field.js` — which folder is wanted, and the field that shows its path and takes another one.
 - `assets/delete-trajectories-1000x1000-1000-js-wave-shift-010s.dtv` stores all 61 ready frames for 1000 deterministic motions. `assets/delete-particle-map-1000x1000-1000-wave-shift-010s.dpm` stores one precomputed `uint16` for every pixel: lower 10 bits select the motion and upper 6 bits store the final wave/time-shift delay. The browser performs no randomization, noise, trajectory generation, or delay generation; it only compacts opaque pixels, decodes their stored values, selects the current recorded frame, and draws it.
-- `modules/crop-*`, `modules/auto-crop.js`, `modules/image-crop-service.js` — crop geometry, analysis, rendering, and encoding.
-- `modules/library-*`, `web/browser-files.js` — server/browser file access, sorting, request cancellation, and DOM rendering.
+- `modules/crop-*`, `modules/auto-crop.js`, `modules/image-crop-service.js` — crop geometry, analysis, rendering, and encoding; `modules/crop-frame.js` keeps the frame of a crop dialog in pixels of the picture.
+- `modules/library-*`, `web/browser-files.js` — server/browser file access, sorting, request cancellation, and DOM rendering; `modules/library-panel.js` decides whether the panel shows the folder or the pages of the open PDF.
 - `modules/pdf-service.js`, `modules/media-loader.js` — image and PDF decoding.
 - `modules/audio-effects.js`, `modules/sprite-animation.js` — effect resources and animations.
 - `server.py` — HTTP routes. Answers only the application's own pages (Host, Origin and Sec-Fetch-Site are checked), never files whose name begins with a dot.
 - `native_file_dialogs.py`, `portal_file_dialog.py` — the system's file dialog on Windows/macOS and on Linux.
 - `server_library.py` — validated filesystem and image-data helpers. A crop keeps the original under a free name in `crop-originals-signs-app`, keeps the file's date, and is refused when the file changed after it was opened.
+- `file_lock.py` — a lock between threads and programs that ends with its holder; saving a crop and building a set take it.
 - `generate.html`, `generate.js` — local Chinese photo OCR with PaddleOCR.js PP-OCRv5, font selection, and study-set generation at `/generate`.
 - `vendor/paddleocr/` — locally bundled official PaddleOCR.js browser runtime, worker, ONNX models, and no-CDN model assets.
 - `learn.html`, `learn.js` — static browser adapter for the original Make Me a Hanzi `demo` interface: handwriting input, candidate matching, character metadata, decomposition, and stroke-order animation.

@@ -117,7 +117,7 @@ export function createBrowserFiles({
       file,
       folders: (file.webkitRelativePath || "").split("/").slice(0, -1),
     }));
-    const folder = located[0]?.folders[0] || "Selected files";
+    const folder = located[0].folders[0] || "Selected files";
     const manifest = located.find(({ file, folders }) => file.name === SET_MANIFEST && folders.length === 1);
     const fonts = manifest ? await setFontFolders(() => manifest.file) : [];
     const items = located
@@ -253,7 +253,9 @@ export function createBrowserFiles({
       return true;
     },
 
+    // Answers null as long as nothing has been chosen: that is not a folder without pictures.
     async scan() {
+      if (!api.isActive()) return null;
       scanNumber += 1;
       const number = scanNumber;
       const urls = [];

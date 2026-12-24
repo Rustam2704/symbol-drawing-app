@@ -2,7 +2,9 @@ import { createRequestGate } from "./request-gate.js";
 
 // The one answer to "which folder is wanted": the folder that is being read now or, when none is,
 // the one that was read last. A folder that could not be read is no longer wanted.
-export function createFolderChoice({ rememberedFolder = "" } = {}) {
+// `canReadPaths` answers false where only the browser's own window opens folders: a path means
+// something only to the program's server.
+export function createFolderChoice({ rememberedFolder = "", canReadPaths = () => true } = {}) {
   const gate = createRequestGate();
   let lastRead = { folder: "", fromLink: false };
   let wanted = lastRead;
@@ -17,14 +19,17 @@ export function createFolderChoice({ rememberedFolder = "" } = {}) {
       return gate.isPending;
     },
 
-    // The folder to begin with next time: only one that has been read. A mistyped path or a
-    // folder named by somebody's link does not take the place of the one kept so far.
+    // The folder to begin with next time: the last one that has been read, also when a link named
+    // it. A mistyped path or a link that does not open does not take the place of the one kept so far.
     get remembered() {
       return remembered;
     },
 
-    // Without a folder the wanted one is read again, in the way in which it was asked for.
-    begin({ folder, fromLink = false } = wanted) {
+    // Without a choice the wanted folder is read again, in the way in which it was asked for.
+    // Answers null for a choice by path where nobody can read it: the wanted folder stays.
+    begin(choice = null) {
+      if (choice && !canReadPaths()) return null;
+      const { folder, fromLink = false } = choice || wanted;
       wanted = { folder, fromLink };
       const request = gate.begin();
       return {

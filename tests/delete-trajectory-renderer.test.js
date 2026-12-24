@@ -24,6 +24,7 @@ function createCard() {
   const attributes = {};
   const drawn = [];
   let isLost = false;
+  let isReturnAwaited = false;
   let memory = 1;
   let bound = null;
   let texture = null;
@@ -63,8 +64,13 @@ function createCard() {
     },
     takeDrawn: () => drawn.splice(0),
     takeMemory() { isLost = true; },
-    reportLoss() { listeners.webglcontextlost({ preventDefault() {} }); },
+    reportLoss() {
+      isReturnAwaited = false;
+      listeners.webglcontextlost({ preventDefault() { isReturnAwaited = true; } });
+    },
+    // As in a browser: only to a page that has asked for it when the loss was reported.
     giveMemoryBack() {
+      if (!isReturnAwaited) return;
       isLost = false;
       memory += 1;
       listeners.webglcontextrestored();

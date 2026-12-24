@@ -40,7 +40,6 @@ test("index.html holds every element the application asks for", () => {
   assert.equal(elements.canvas.attributes.id, "practiceCanvas");
   assert.equal(elements.colorSwatches.length, 3);
   assert.equal(elements.personalThemeButtons.length, 7);
-  assert.ok(elements.rangeInputs.includes(elements.penSizeInput));
 });
 
 test("application DOM contract fails fast for missing markup", () => {
