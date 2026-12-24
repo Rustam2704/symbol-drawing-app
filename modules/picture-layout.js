@@ -55,10 +55,9 @@ export function createPictureLayout() {
   // The place as a record of the drawing gave it, as long as only the window has changed since:
   // null once the user has moved the picture or strokes hold it.
   let recorded = null;
-  // How the picture lay when the user began a change that may yet be taken back as a whole.
+  // How the picture lay when the user began a change that may yet be taken back as a whole, and
+  // whose place that was: the picture's own or that of the strokes over it.
   let begun = null;
-
-  const remember = () => ({ shown, place, recorded });
 
   function findGround(strokes) {
     for (const stroke of strokes) {
@@ -114,8 +113,7 @@ export function createPictureLayout() {
         place = resize(fitted, { fit: visibleArea }, picture);
         if (stored) recorded = fitted;
       }
-      // A change that is under way goes on over this picture.
-      if (begun) begun = remember();
+      begun = null;
     },
 
     // To be called when the pad is without a picture.
@@ -124,7 +122,7 @@ export function createPictureLayout() {
       place = null;
       ground = null;
       recorded = null;
-      if (begun) begun = remember();
+      begun = null;
     },
 
     // To be called when a stroke is finished, before `follow` gets it among the strokes.
@@ -164,18 +162,19 @@ export function createPictureLayout() {
     // Around what the user does in one go and may not have meant (a press on the scale that the
     // system takes away to scroll the page). `cancelChange` puts the picture where it lay at
     // `beginChange`, with the very numbers: undoing the steps one by one would only come near
-    // them. Answers whether the picture lies differently now.
+    // them. It answers false and does nothing when that place is not there to go back to: no
+    // change was begun, or another picture came since, or strokes came or went and the place
+    // is theirs now. A press may be taken away more than once, a finger at a time.
     beginChange() {
-      begun = remember();
+      begun = { shown, ground, place, recorded };
     },
 
     cancelChange() {
-      const before = begun;
-      begun = null;
-      if (!shown || before?.shown !== shown) return false;
-      recorded = before.recorded;
+      if (!shown || begun?.shown !== shown || begun.ground !== ground) return false;
+      recorded = begun.recorded;
       // Without strokes the picture follows the window, which may have changed meanwhile.
-      return setPlace(ground ? before.place : resize(before.place, { fit: place.fit }, shown));
+      setPlace(ground ? begun.place : resize(begun.place, { fit: place.fit }, shown));
+      return true;
     },
 
     // The memory of the drawing as a list of { item, page, place, strokes }, to be stored with it

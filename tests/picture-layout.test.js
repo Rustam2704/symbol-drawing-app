@@ -386,10 +386,12 @@ test("a change that is taken back leaves the picture and its record as they were
   assert.equal(layout.cancelChange(), true);
   assert.deepEqual(layout.current, before);
   assert.deepEqual(layout.record, stored);
-  // Only one change can be taken back.
+
+  // One finger of two was taken away and the other one went on: it goes back to the same place.
   layout.setZoom(3);
-  assert.equal(layout.cancelChange(), false);
-  assert.equal(layout.current.zoom, 3);
+  assert.equal(layout.cancelChange(), true);
+  assert.deepEqual(layout.current, before);
+  assert.deepEqual(layout.record, stored);
 });
 
 test("a change over strokes is taken back for them, too", () => {
@@ -411,30 +413,59 @@ test("a change over strokes is taken back for them, too", () => {
   assert.deepEqual(layout.list([stroke])[0].place, placeOf(layout));
 });
 
-test("a change that goes on while another picture arrives is taken back to where that picture lay", () => {
+test("the window may change while a change is under way", () => {
   const { layout, change, open } = createPad({ visibleArea: LYING });
-  open(makePicture("a.png"), { crop: null, fit: LYING, zoom: 2, offsetX: 40, offsetY: 80 });
-  layout.beginChange();
-  layout.setZoom(3);
-  open(makePicture("b.png"));
-  const arrived = layout.current;
-  layout.setZoom(5);
-  assert.equal(layout.cancelChange(), true);
-  assert.deepEqual(layout.current, arrived);
-
-  // The window was changed meanwhile: a picture without strokes lies in the present one.
+  open(makePicture("a.png"));
+  const zoom = layout.current.zoom;
   layout.beginChange();
   layout.setZoom(4);
   change({ visibleArea: UPRIGHT });
-  layout.cancelChange();
+  assert.equal(layout.cancelChange(), true);
+  // A picture without strokes lies in the present window.
   assert.equal(layout.current.fit, UPRIGHT);
-  assert.equal(layout.current.zoom, arrived.zoom);
+  assert.equal(layout.current.zoom, zoom);
+});
 
-  // Nothing to take back: no change was begun, or the pad has no picture any more.
+test("nothing is taken back when the place of the beginning is not there to go back to", () => {
+  const { layout, change, finishStroke, open } = createPad({ visibleArea: LYING });
+  // No change was begun.
+  open(makePicture("a.png"));
   assert.equal(layout.cancelChange(), false);
+
+  // Another picture came meanwhile: its place is none that was before.
+  layout.beginChange();
+  layout.setZoom(3);
+  open(makePicture("b.png"));
+  layout.setZoom(5);
+  const arrived = layout.current;
+  assert.equal(layout.cancelChange(), false);
+  assert.deepEqual(layout.current, arrived);
+
+  // The strokes over the picture came back meanwhile (an undone deletion): the place is theirs.
+  const stroke = {};
+  layout.move(50, 0);
+  finishStroke(stroke);
+  const underStrokes = layout.current;
+  change({ strokes: [] });
+  layout.setZoom(0.6);
+  layout.beginChange();
+  layout.setZoom(0.7);
+  change({ strokes: [stroke] });
+  assert.equal(layout.cancelChange(), false);
+  assert.deepEqual(layout.current, underStrokes);
+  assert.deepEqual(layout.list([stroke])[0].place, placeOf(layout));
+
+  // The strokes went meanwhile, or the first one was drawn: the same.
+  layout.beginChange();
+  change({ strokes: [] });
+  assert.equal(layout.cancelChange(), false);
+  layout.beginChange();
+  finishStroke();
+  assert.equal(layout.cancelChange(), false);
+
+  // The pad has no picture any more.
   layout.beginChange();
   layout.clear();
   assert.equal(layout.cancelChange(), false);
   assert.equal(layout.current, null);
 });
-

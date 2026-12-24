@@ -233,7 +233,10 @@ const backgroundScaleSlider = createRangeSlider({
   // Nobody has chosen a scale: the picture lies as before the press, in the stored drawing too,
   // which may have been stored with a scale of the press meanwhile.
   onCancel: () => {
-    if (pictureLayout.cancelChange()) scheduleBackgroundDraw();
+    // Where the place of the press's beginning is gone (another picture came, strokes came or
+    // went), the picture lies as the slider says, which is back at what was chosen.
+    if (!pictureLayout.cancelChange()) pictureLayout.setZoom(backgroundScaleSlider.value);
+    scheduleBackgroundDraw();
     saveSession();
   },
 });
