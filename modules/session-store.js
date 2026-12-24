@@ -53,7 +53,7 @@ const nameVersion = ({ page, sequence }) => ({ page, sequence });
 
 // The position of the slider, null when there is none. A record may have it as text.
 function readScale(value) {
-  const scale = parseFloat(value);
+  const scale = typeof value === "string" ? parseFloat(value) : value;
   return Number.isFinite(scale) ? scale : null;
 }
 
@@ -148,12 +148,14 @@ function isLater(lineage, version) {
     .some(({ page, sequence }) => page === version.page && sequence >= version.sequence);
 }
 
-// The tab that has drawn the strokes of this revision, with their lineage: null when the shared
-// record has other strokes or does not tell.
+// The shared record of the strokes of this revision: `line` names the tab that has drawn them and
+// their lineage, `head` is what the record tells besides the strokes. Answers null when the record
+// has other strokes or does not tell whose they are.
 function readDrawer(text, revision) {
   const head = text ? readHead(text) : null;
   const lineage = readLineage(head);
-  return lineage && head.revision === revision && isRandomName(head.tab) ? { tab: head.tab, ...lineage } : null;
+  if (!lineage || head.revision !== revision || !isRandomName(head.tab)) return null;
+  return { line: { tab: head.tab, ...lineage }, head };
 }
 
 // What a record tells besides its lineage and its rights: the strokes are named by their revision.
@@ -171,6 +173,21 @@ function describe({ penTheme, penColor, recentColors, folder, picture, grounds }
       : grounds,
   };
   return JSON.stringify(described, (key, value) => value ?? undefined);
+}
+
+// What a content consists of besides its strokes. Fields that mean something only together change
+// together: the theme tells whose pens the colours are.
+const CONTENT_PARTS = [["penTheme", "penColor", "recentColors"], ["folder"], ["picture"], ["grounds"]];
+
+// The content of a record with only those parts replaced, each as a whole, that differ between two
+// described contents: `before`, null when there is none, and `now`.
+function addChanges(head, before, now, revision) {
+  const former = JSON.parse(before);
+  const latest = JSON.parse(now);
+  const isChanged = (field) => JSON.stringify(former?.[field]) !== JSON.stringify(latest[field]);
+  const changed = CONTENT_PARTS.filter((part) => part.some(isChanged)).flat();
+  // A field that the page has no value for has none in the record either.
+  return describe({ ...head, ...Object.fromEntries(changed.map((field) => [field, latest[field]])) }, revision);
 }
 
 // What a stored record is known by: its revision or, when it is damaged or has none, a number made
@@ -210,6 +227,10 @@ export function createSessionStore({
   // The content that this store read or stored last and its lineage, null when there was none.
   let content = null;
   let lineage = null;
+  // The content up to which the changes of this page are in the shared record, null when there was
+  // none: `content`, but for a change that the shared record has not taken. Such a change waits only
+  // as long as this page lives: after a reload it is part of what was read.
+  let sharedContent = null;
   // The name of this page in the versions that it makes, and how many it has stored.
   const page = createRandomName();
   let changes = 0;
@@ -219,6 +240,7 @@ export function createSessionStore({
     held = { strokes: "", revision: null, replaces: null };
     content = null;
     lineage = null;
+    sharedContent = null;
   }
 
   function storages() {
@@ -352,6 +374,7 @@ export function createSessionStore({
           const session = readSession(saved);
           remember(saved, session.strokes);
           content = describe(saved, held.revision);
+          sharedContent = content;
           lineage = tab === null ? null : readLineage(saved);
           return session;
         } catch {
@@ -372,8 +395,8 @@ export function createSessionStore({
     // Answers separately whether the drawing outlives a reload and whether it is there the next
     // time the program is opened: "kept", "failed" (what was stored before is still there) or
     // "unavailable" (the browser allows no such storage). The next opening can also be
-    // "occupied": the shared record has another drawing, a later state of this drawing that
-    // another tab has given it, or cannot be read, and the strokes here have not changed since.
+    // "occupied": the shared record has another drawing or cannot be read, and the strokes here have
+    // not changed since.
     // `grounds` tells which pictures the strokes were drawn over: a list of { picture, strokes }.
     write({ strokes, grounds = [], ...others }) {
       const [own, shared] = storages();
@@ -388,28 +411,29 @@ export function createSessionStore({
       // own: the earlier pages of this tab could not find it and would go on from the version before,
       // and this page would never learn of their strokes.
       const drawer = readDrawer(readTexts()[1], revision);
-      const isOfAnotherTab = drawer !== null && drawer.tab !== tab;
-      // That tab may have changed its drawing since it was read here without a new stroke (the
-      // place of a picture, a crop). Its record is then a later version than the one shown here,
-      // and what this page has would put the earlier state back under the name of the later one.
-      const isOutdone = isOfAnotherTab
-        && !(lineage !== null && drawer.page === lineage.page && drawer.sequence === lineage.sequence);
+      const isOfAnotherTab = drawer !== null && drawer.line.tab !== tab;
       // The same content keeps its lineage, so that a page which only loads changes no record.
       const isSameVersion = lineage !== null && (isOfAnotherTab || nextContent === content);
       let nextLineage = null;
       if (tab !== null) nextLineage = isSameVersion ? lineage : growLineage();
-      const makeRecord = (more) => {
+      const makeRecord = (described, more) => {
         const added = JSON.stringify(more).slice(1, -1);
-        return `${nextContent.slice(0, -1)}${added && `,${added}`}${STROKES_START}${packed}]}`;
+        return `${described.slice(0, -1)}${added && `,${added}`}${STROKES_START}${packed}]}`;
       };
 
-      const sharedLine = isOfAnotherTab ? drawer : nextLineage && { tab, ...nextLineage };
-      const nextOpening = isOutdone
-        ? "occupied"
-        : writeShared(shared, makeRecord({ ...sharedLine }), isChanged);
+      // The other tabs that show these strokes, the one that drew them among them, may have changed
+      // the rest since it was read here (the place of a picture, a crop, a colour). So the shared
+      // record stays as it is now but for what was changed on this page: the whole content of this
+      // page would undo their changes. The accepted limit: where two tabs that show the same strokes
+      // change the same field, the next opening shows the one that was stored last.
+      const sharedRecord = isOfAnotherTab
+        ? makeRecord(addChanges(drawer.head, sharedContent, nextContent, revision), drawer.line)
+        : makeRecord(nextContent, nextLineage ? { tab, ...nextLineage } : {});
+      const nextOpening = writeShared(shared, sharedRecord, isChanged);
+      if (nextOpening === "kept") sharedContent = nextContent;
       // The right to replace the shared record outlives a reload, too.
       const replaces = nextOpening === "failed" ? held.replaces : undefined;
-      const reload = writeTab(own, makeRecord({ ...nextLineage, replaces }), nextOpening === "kept");
+      const reload = writeTab(own, makeRecord(nextContent, { ...nextLineage, replaces }), nextOpening === "kept");
       if (reload === "kept" || nextOpening === "kept") {
         content = nextContent;
         lineage = nextLineage;

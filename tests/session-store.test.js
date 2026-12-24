@@ -813,37 +813,236 @@ test("moving the picture under another tab's drawing does not hide a stroke of a
   }
 });
 
-test("a tab that shows another tab's drawing does not put its earlier state of it over a later one", () => {
+const BLACK = "#1f1d1a";
+const GREEN = "#237c6b";
+const RED = "#b3342d";
+
+// A browser with a drawing over a picture. `drawer` is a page of the tab that drew it.
+function browserWithDrawing(kind) {
+  const { shared, openTab } = browserOf(kind);
+  const tab = openTab();
+  const strokes = addStroke([], 100);
+  const picture = pictureRecord("a.png", { offsetX: 0 });
+  tab.openPage().store.write({
+    folder: "images", penTheme: "current", penColor: BLACK, recentColors: [BLACK, GREEN, RED],
+    picture, strokes, grounds: [{ picture, strokes }],
+  });
+  return { shared, openTab, tab, drawer: tab.openPage() };
+}
+
+// Something else than the strokes is changed on the pad of a page.
+function changeOn({ store, session }, changed) {
+  return store.write(Object.assign(session, changed));
+}
+
+// The picture under the strokes is the shown one: both fields tell its place.
+function movePictureOn(page, offsetX) {
+  const picture = { ...page.session.picture, offsetX };
+  return changeOn(page, { picture, grounds: page.session.grounds.map((ground) => ({ ...ground, picture })) });
+}
+
+const KEPT = { reload: "kept", nextOpening: "kept" };
+const lineOf = ({ tab, page, sequence, ancestors }) => ({ tab, page, sequence, ancestors });
+const contentOf = ({ tab, page, sequence, ancestors, ...content }) => content;
+function assertPlace({ picture, grounds }, offsetX, message) {
+  assert.deepEqual([picture.offsetX, ...grounds.map((ground) => (ground.picture ?? ground).offsetX)], [offsetX, offsetX], message);
+}
+
+test("what is changed under another tab's drawing joins the later state that its own tab gave it", () => {
   for (const kind of BROWSERS) {
-    const { shared, openTab } = browserOf(kind);
-    const drawer = openTab().openPage();
-    const strokes = drawOn(drawer, 100);
+    const { shared, openTab, tab, drawer: earlier } = browserWithDrawing(kind);
     const guest = openTab().openPage();
     load(guest);
+    const drawer = tab.openPage();
+    movePictureOn(drawer, 77);
+    const line = lineOf(recordOf(shared));
 
-    // As long as the shared record is the version that the guest shows, what the guest changes
-    // besides the strokes is stored there under that version.
-    const shown = guest.store.write({ ...guest.session, penColor: "#111111" });
-    assert.equal(shown.nextOpening, "kept", kind);
-    assert.equal(recordOf(shared).penColor, "#111111", kind);
+    assert.deepEqual(changeOn(guest, { penColor: GREEN }), KEPT, kind);
+    assertPlace(recordOf(shared), 77, kind);
+    assert.equal(recordOf(shared).penColor, GREEN, kind);
+    assert.deepEqual(lineOf(recordOf(shared)), line, kind);
+    const { session } = openTab().openPage();
+    assertPlace(session, 77, kind);
+    assert.equal(session.penColor, GREEN, kind);
+
+    // For its own reload the guest keeps what is on its pad.
+    assertPlace(guest.reload().session, 0, kind);
+    assert.equal(guest.reload().session.penColor, GREEN, kind);
+
     assert.equal(drawer.store.isBehind(), false, kind);
+    assert.equal(earlier.store.isBehind(), true, kind);
+    assertPlace(earlier.reload().session, 77, kind);
+  }
+});
 
-    // The drawer moves the picture under its strokes: a later version without a new stroke.
-    drawer.store.write({ folder: "images", strokes, picture: pictureRecord("a.png", { offsetX: 77 }) });
-    const later = textOf(shared);
-    assert.equal(recordOf(shared).picture.offsetX, 77, kind);
+test("the pens of a theme are changed under another tab's drawing as one", () => {
+  for (const kind of BROWSERS) {
+    const { shared, openTab } = browserWithDrawing(kind);
+    const [first, second] = [openTab().openPage(), openTab().openPage()];
+    [first, second].forEach(load);
+    const pens = ({ penTheme, penColor, recentColors }) => ({ penTheme, penColor, recentColors });
 
-    const outdone = guest.store.write({ ...guest.session, penColor: "#222222" });
-    assert.deepEqual(outdone, { reload: "kept", nextOpening: "occupied" }, kind);
-    assert.equal(textOf(shared), later, kind);
-    assert.equal(recordOf(guest.view).penColor, "#222222", kind);
-    // The next opening shows the picture where the drawer left it.
-    assert.equal(openTab().openPage().session.picture.offsetX, 77, kind);
+    // One tab goes over to the other theme, whose pens it gets; the other one, still in the
+    // former theme, takes another pen of that.
+    const dark = { penTheme: "dark", penColor: "#ffffff", recentColors: ["#ffffff", "#ffd60a"] };
+    changeOn(first, dark);
+    assert.deepEqual(pens(recordOf(shared)), dark, kind);
+    changeOn(second, { penColor: GREEN });
+    // Not the pen of one theme under the name of the other.
+    assert.deepEqual(pens(recordOf(shared)), { penTheme: "current", penColor: GREEN, recentColors: [BLACK, GREEN, RED] }, kind);
 
-    // A stroke of the guest is a drawing of its own again.
-    const drawn = guest.store.write({ ...guest.session, strokes: addStroke(guest.session.strokes, 200) });
-    assert.equal(drawn.nextOpening, "kept", kind);
+    // A part that the page has no value for any more has none in the record.
+    changeOn(first, { penTheme: "dark", penColor: "#ffffff", recentColors: undefined });
+    assert.deepEqual(pens(recordOf(shared)), { ...dark, recentColors: undefined }, kind);
+  }
+});
+
+test("two tabs that show a drawing of a closed tab both add what they change to the next opening", () => {
+  for (const kind of BROWSERS) {
+    const { shared, openTab } = browserWithDrawing(kind);
+    const [first, second] = [openTab().openPage(), openTab().openPage()];
+    [first, second].forEach(load);
+    const assertShared = (offsetX, told) => {
+      const { session } = openTab().openPage();
+      assertPlace(recordOf(shared), offsetX, kind);
+      assertPlace(session, offsetX, kind);
+      for (const [field, value] of Object.entries(told)) assert.deepEqual(session[field], value, `${kind}, ${field}`);
+    };
+
+    movePictureOn(first, 77);
+    assert.deepEqual(changeOn(second, { penColor: GREEN }), KEPT, kind);
+    assertShared(77, { penColor: GREEN, folder: "images" });
+
+    // The same field: the one that is stored later. What was stored before is not stored again.
+    changeOn(first, { penColor: RED });
+    assertShared(77, { penColor: RED });
+    changeOn(second, { folder: "other" });
+    assertShared(77, { penColor: RED, folder: "other", recentColors: [BLACK, GREEN, RED] });
+    movePictureOn(second, 5);
+    assertShared(5, { penColor: RED });
+    changeOn(first.reload(), { penTheme: "dark" });
+    assertShared(5, { penTheme: "dark", penColor: RED, folder: "other" });
+
+    // A picture that is taken off the pad is a change, too; the one drawn on stays where it is.
+    changeOn(first, { picture: null });
+    assert.equal("picture" in recordOf(shared), false, kind);
+    assert.equal(recordOf(shared).grounds[0].offsetX, 5, kind);
+  }
+});
+
+test("a tab that only shows another tab's drawing leaves the shared record as it is", () => {
+  for (const kind of BROWSERS) {
+    const { shared, openTab, drawer } = browserWithDrawing(kind);
+    const guest = openTab().openPage();
+    const assertUntouched = () => {
+      const text = textOf(shared);
+      for (const page of [guest, guest, guest.reload()]) {
+        assert.deepEqual(load(page), KEPT, kind);
+        assert.equal(textOf(shared), text, kind);
+      }
+    };
+    assertUntouched();
+    movePictureOn(drawer, 77);
+    assertUntouched();
+    changeOn(drawer, { penColor: GREEN, folder: "other", picture: null });
+    assertUntouched();
+  }
+});
+
+test("a tab that draws on another tab's drawing owns the shared record with all that it shows", () => {
+  for (const kind of BROWSERS) {
+    const { shared, openTab, drawer } = browserWithDrawing(kind);
+    const guestTab = openTab();
+    const guest = guestTab.openPage();
+    load(guest);
+    movePictureOn(drawer, 77);
+    changeOn(drawer, { folder: "other" });
+    changeOn(guest, { penColor: GREEN });
+
+    const strokes = addStroke(guest.session.strokes, 200);
+    const [ground] = guest.session.grounds;
+    assert.deepEqual(changeOn(guest, { strokes, grounds: [{ ...ground, strokes }] }), KEPT, kind);
+    const record = recordOf(shared);
+    assertPlace(record, 0, kind);
+    assert.equal(record.folder, "images", kind);
+    assert.equal(record.tab, guestTab.latest.getItem("symbolPracticeTab"), kind);
+    assert.deepEqual(contentOf(record), contentOf(recordOf(guest.view)), kind);
     assert.deepEqual(xOfStrokes(openTab().openPage().session), [100, 200], kind);
+  }
+});
+
+test("another tab's drawing is told by the shared record alone, whatever the tab's own record tells", () => {
+  const put = (storage, { strokes, ...head }) => {
+    storage.setItem("symbolPracticeSession", JSON.stringify({ ...head, strokes }));
+  };
+  for (const kind of BROWSERS) {
+    const { shared, openTab, drawer } = browserWithDrawing(kind);
+    const guestTab = openTab();
+    load(guestTab.openPage());
+    movePictureOn(drawer, 77);
+    const later = recordOf(shared);
+
+    // The tab's own record has no lineage: it gets one, and the shared record keeps that of its tab.
+    put(guestTab.latest, contentOf(recordOf(guestTab.latest)));
+    const guest = guestTab.openPage();
+    const text = textOf(shared);
+    assert.deepEqual(load(guest), KEPT, kind);
+    assert.equal(textOf(shared), text, kind);
+    assert.equal(recordOf(guest.view).sequence, 1, kind);
+    changeOn(guest, { penColor: GREEN });
+    assertPlace(recordOf(shared), 77, kind);
+    assert.equal(recordOf(shared).penColor, GREEN, kind);
+    assert.deepEqual(lineOf(recordOf(shared)), lineOf(later), kind);
+
+    // A shared record that does not tell whose it is becomes that of the tab that stores next.
+    const { tab, ...withoutTab } = later;
+    for (const untold of [withoutTab, contentOf(later)]) {
+      put(shared, untold);
+      const page = guestTab.openPage();
+      assert.deepEqual(load(page), KEPT, kind);
+      assertPlace(recordOf(shared), 0, kind);
+      assert.equal(recordOf(shared).tab, guestTab.latest.getItem("symbolPracticeTab"), kind);
+    }
+  }
+});
+
+test("a change under another tab's drawing that found no room is stored as soon as there is some", (t) => {
+  t.mock.method(console, "warn", () => {});
+  for (const kind of BROWSERS) {
+    const { shared, openTab, drawer } = browserWithDrawing(kind);
+    const guest = openTab().openPage();
+    load(guest);
+    movePictureOn(drawer, 77);
+    const accept = shared.setItem;
+    shared.setItem = refuse;
+    const failed = { reload: "kept", nextOpening: "failed" };
+    assert.deepEqual(changeOn(guest, { penColor: GREEN }), failed, kind);
+    assert.deepEqual(load(guest), failed, kind);
+
+    shared.setItem = accept;
+    assert.deepEqual(load(guest), KEPT, kind);
+    assertPlace(recordOf(shared), 77, kind);
+    assert.equal(recordOf(shared).penColor, GREEN, kind);
+  }
+});
+
+test("damaged parts of another tab's record do not stop a page from storing its change", () => {
+  const unusable = { toString: 1, valueOf: 1 };
+  const damages = [
+    ...[7, "x", [], { scale: unusable }, pictureRecord("a.png", { scale: unusable })].map((picture) => ({ picture })),
+    ...[7, "x", {}, [null, 7, "x", { scale: unusable }]].map((grounds) => ({ grounds })),
+    { penTheme: 7, penColor: {}, recentColors: "x", folder: [] },
+  ];
+  for (const damaged of damages) {
+    const { shared, openTab } = browserWithDrawing("firefox");
+    const guest = openTab().openPage();
+    const { strokes, ...head } = recordOf(shared);
+    shared.setItem("symbolPracticeSession", JSON.stringify({ ...head, ...damaged, strokes }));
+    const message = JSON.stringify(damaged);
+    assert.deepEqual(changeOn(guest, { penColor: GREEN }), KEPT, message);
+    const { session } = openTab().openPage();
+    assert.equal(session.penColor, GREEN, message);
+    assert.deepEqual(xOfStrokes(session), [100], message);
   }
 });
 

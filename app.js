@@ -255,10 +255,10 @@ let awaitedPicture = null;
 
 function getStorageWarning({ reload, nextOpening }) {
   if (reload === "failed") {
-    return "This drawing is too large for the browser to keep: after a reload its last strokes will be missing.";
+    return "This drawing is too large for the browser to keep: after a reload its last changes will be missing.";
   }
   if (nextOpening === "failed") {
-    return "This drawing is too large for the browser to keep for the next time: once this tab is closed, its last strokes will be missing.";
+    return "This drawing is too large for the browser to keep for the next time: once this tab is closed, its last changes will be missing.";
   }
   return "";
 }
