@@ -7,8 +7,9 @@ const PIXELS_PER_UNIT = new Map([
 
 // A side of a drawing in pixels. A share of the place it is put in (%) or of a letter (em) is no size.
 export function svgLengthInPixels(text) {
-  const match = /^\s*(\d+\.?\d*(?:e[+-]?\d+)?|\.\d+(?:e[+-]?\d+)?)\s*([a-z]*)\s*$/i.exec(text);
-  return match ? Number(match[1]) * (PIXELS_PER_UNIT.get(match[2].toLowerCase()) ?? NaN) : NaN;
+  const match = /^\s*\+?(\d+\.?\d*(?:e[+-]?\d+)?|\.\d+(?:e[+-]?\d+)?)\s*([a-z]*)\s*$/i.exec(text);
+  const pixels = match ? Number(match[1]) * (PIXELS_PER_UNIT.get(match[2].toLowerCase()) ?? NaN) : NaN;
+  return Number.isFinite(pixels) ? pixels : NaN;
 }
 
 // The text of an XML file as the file itself says (XML 1.0, appendix F): a byte order mark, else the
@@ -20,9 +21,11 @@ export function decodeXml(buffer, TextDecoderClass = globalThis.TextDecoder) {
   if (startsWith(0xff, 0xfe) || startsWith(0x3c, 0x00, 0x3f, 0x00)) encoding = "utf-16le";
   else if (startsWith(0xfe, 0xff) || startsWith(0x00, 0x3c, 0x00, 0x3f)) encoding = "utf-16be";
   else if (!startsWith(0xef, 0xbb, 0xbf)) {
-    // A declaration is written in ASCII in every encoding that it can name here.
+    // A declaration that can be read here byte by byte is not in an encoding of two or four bytes a
+    // character, whatever it says: such a name was left behind when the file was saved anew.
     const head = String.fromCharCode(...bytes.subarray(0, 200));
-    encoding = /^<\?xml[^>]*?\sencoding\s*=\s*["']([A-Za-z][\w.:-]*)["']/.exec(head)?.[1] || encoding;
+    const declared = /^<\?xml[^>]*?\sencoding\s*=\s*["']([A-Za-z][\w.:-]*)["']/.exec(head)?.[1];
+    if (declared && !/^(utf-?(16|32)|ucs-?[24]|iso-10646-ucs-[24]|unicode)/i.test(declared)) encoding = declared;
   }
   try {
     return new TextDecoderClass(encoding).decode(bytes);

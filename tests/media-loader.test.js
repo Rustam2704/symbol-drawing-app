@@ -97,9 +97,11 @@ test("a drawing sized in millimetres keeps all of itself and its proportions", a
 });
 
 test("lengths are read with their units", () => {
-  const cases = [["96", 96], [" 1in ", 96], ["72pt", 96], ["6PC", 96], ["2.54cm", 96], ["101.6Q", 96], [".5px", 0.5], ["1e2", 100]];
+  const cases = [["96", 96], [" 1in ", 96], ["72pt", 96], ["6PC", 96], ["2.54cm", 96], ["101.6Q", 96], [".5px", 0.5], ["1e2", 100], ["+20", 20]];
   for (const [text, pixels] of cases) assert.ok(Math.abs(svgLengthInPixels(text) - pixels) < 1e-9, text);
-  for (const text of ["", "50%", "3em", "10 px wide", "-5", "abc", "1constructor"]) assert.ok(Number.isNaN(svgLengthInPixels(text)), text);
+  for (const text of ["", "50%", "3em", "10 px wide", "-5", "abc", "1constructor", "1e400", "++2"]) {
+    assert.ok(Number.isNaN(svgLengthInPixels(text)), text);
+  }
 });
 
 test("the text of a drawing is read in the encoding the file itself names", () => {
@@ -125,8 +127,16 @@ test("the text of a drawing is read in the encoding the file itself names", () =
   // A name no browser knows, and a word "encoding" that is not in the declaration.
   const unknown = '<?xml version="1.0" encoding="x-no-such"?><svg>\u9f8d</svg>';
   assert.equal(decodeXml(new TextEncoder().encode(unknown).buffer), unknown);
-  const later = '<svg data-encoding="windows-1251">\u9f8d</svg>';
-  assert.equal(decodeXml(new TextEncoder().encode(later).buffer), later);
+  for (const later of ['<svg data-encoding="windows-1251">\u9f8d</svg>', '<svg><text encoding="windows-1251">\u9f8d</text></svg>']) {
+    assert.equal(decodeXml(new TextEncoder().encode(later).buffer), later);
+  }
+  // Saved anew as UTF-8 by a program that kept the old declaration.
+  for (const name of ["UTF-16", "utf-16le", "UCS-2", "UTF-32", "ISO-10646-UCS-2"]) {
+    const stale = `<?xml version="1.0" encoding="${name}"?><svg>\u9f8d</svg>`;
+    assert.equal(decodeXml(new TextEncoder().encode(stale).buffer), stale);
+  }
+  assert.equal(decodeXml(new ArrayBuffer(0)), "");
+  assert.equal(decodeXml(new Uint8Array([0x3c]).buffer), "<");
 });
 
 test("a drawing given as bytes is loaded like its text", async () => {
