@@ -229,6 +229,13 @@ const backgroundScaleSlider = createRangeSlider({
   onInput: () => {
     if (pictureLayout.setZoom(backgroundScaleSlider.value)) scheduleBackgroundDraw();
   },
+  onPress: () => pictureLayout.beginChange(),
+  // Nobody has chosen a scale: the picture lies as before the press, in the stored drawing too,
+  // which may have been stored with a scale of the press meanwhile.
+  onCancel: () => {
+    if (pictureLayout.cancelChange()) scheduleBackgroundDraw();
+    saveSession();
+  },
 });
 
 const history = createHistory();

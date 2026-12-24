@@ -27,7 +27,20 @@ export function watchPress(input, { onStart, onCancel }) {
 
 // The one owner of what a slider sets and shows: the thumb, the filled part, the number beside it
 // and the value that the program works with. The user and the program both change it through `set`.
-export function createRangeSlider({ input, label, format, toValue = Number, onInput }) {
+// `onPress` tells of the beginning of a press and `onCancel` of a press that the system took away,
+// after the position is back: with true if that has moved the thumb. Whoever has made more of the
+// positions in between than `onInput` can redo takes it back there.
+export function createRangeSlider({
+  input,
+  label,
+  format,
+  toValue = Number,
+  onInput,
+  onPress = () => {},
+  onCancel = (isMoved) => {
+    if (isMoved) onInput();
+  },
+}) {
   let value;
   // What a cancelled press goes back to: the position it found or one the program has set since.
   let standing;
@@ -46,11 +59,12 @@ export function createRangeSlider({ input, label, format, toValue = Number, onIn
   watchPress(input, {
     onStart() {
       standing = input.value;
+      onPress();
     },
     onCancel() {
-      if (input.value === standing) return;
-      set(standing);
-      onInput();
+      const isMoved = input.value !== standing;
+      if (isMoved) set(standing);
+      onCancel(isMoved);
     },
   });
   set(input.value);

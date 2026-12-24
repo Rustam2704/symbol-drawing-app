@@ -123,3 +123,46 @@ test("a second finger that is taken away goes back to what the lifted first one 
   assert.deepEqual(reported, [7, 1.2, 7]);
 });
 
+test("whoever asks is told of the beginning of a press and of a press that was taken away", () => {
+  const listeners = {};
+  const input = {
+    min: "0",
+    max: "1000",
+    value: "500",
+    style: { setProperty() {} },
+    addEventListener: (type, listener) => { listeners[type] = listener; },
+  };
+  const told = [];
+  const slider = createRangeSlider({
+    input,
+    label: {},
+    format: String,
+    onInput: () => told.push(`input ${slider.value}`),
+    onPress: () => told.push(`press ${slider.value}`),
+    onCancel: (isMoved) => told.push(`cancel ${slider.value} ${isMoved}`),
+  });
+  const pointer = (type, pointerId, isPrimary = true) => listeners[type]({ pointerId, isPrimary });
+  const drag = (position) => {
+    input.value = position;
+    listeners.input();
+  };
+
+  pointer("pointerdown", 1);
+  drag("700");
+  drag("500");
+  // The thumb is where it was, but the positions in between were reported: that is told, too.
+  pointer("pointercancel", 1);
+  assert.deepEqual(told, ["press 500", "input 700", "input 500", "cancel 500 false"]);
+
+  told.length = 0;
+  pointer("pointerdown", 1);
+  drag("700");
+  pointer("pointerdown", 2, false);
+  drag("800");
+  // What the lifted finger has set is chosen: the press of the other one begins from there.
+  pointer("pointerup", 1);
+  drag("900");
+  pointer("pointercancel", 2);
+  assert.deepEqual(told, ["press 500", "input 700", "input 800", "press 800", "input 900", "cancel 800 true"]);
+});
+

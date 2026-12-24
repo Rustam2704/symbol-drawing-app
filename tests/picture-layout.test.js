@@ -360,12 +360,81 @@ test("a record follows the picture that is on the pad", () => {
   const { layout, open } = createPad({ visibleArea: LYING });
   assert.equal(layout.record, null);
   // A record of an earlier time tells no fit: it gets the window in which it was read.
-  open(makePicture("a.png"), { crop: null, fit: null, zoom: 2, offsetX: 0, offsetY: 0 });
-  assert.deepEqual(layout.record, { crop: null, fit: LYING, zoom: 2, offsetX: 0, offsetY: 0 });
+  open(makePicture("a.png"), { crop: null, fit: null, zoom: 2, offsetX: 40, offsetY: 80 });
+  assert.deepEqual(layout.record, { crop: null, fit: LYING, zoom: 2, offsetX: 40, offsetY: 80 });
   // Another picture, opened by the user: nothing was read for it.
   open(makePicture("b.png"));
+  assert.deepEqual(layout.record, { crop: null, fit: LYING, zoom: 2, offsetX: 0, offsetY: 0 });
   assert.deepEqual(layout.record, placeOf(layout));
   layout.clear();
   assert.equal(layout.record, null);
+});
+
+test("a change that is taken back leaves the picture and its record as they were, to the last digit", () => {
+  const stored = { crop: AREA, fit: UPRIGHT, zoom: 1.7, offsetX: 41.3, offsetY: -80.9 };
+  const { layout, open } = createPad({ visibleArea: { width: 913, height: 577 } });
+  open(makePicture("a.png"), stored);
+  const before = layout.current;
+
+  layout.beginChange();
+  assert.equal(layout.setZoom(2.3), true);
+  assert.equal(layout.setZoom(0.31), true);
+  // Back at the same scale step by step, the picture lies only nearly as before.
+  layout.setZoom(1.7);
+  assert.notDeepEqual(layout.record, stored);
+
+  assert.equal(layout.cancelChange(), true);
+  assert.deepEqual(layout.current, before);
+  assert.deepEqual(layout.record, stored);
+  // Only one change can be taken back.
+  layout.setZoom(3);
+  assert.equal(layout.cancelChange(), false);
+  assert.equal(layout.current.zoom, 3);
+});
+
+test("a change over strokes is taken back for them, too", () => {
+  const { layout, change, finishStroke, open } = createPad();
+  const stroke = {};
+  open(makePicture("a.png"));
+  layout.move(13.7, 0);
+  finishStroke(stroke);
+  const before = layout.current;
+
+  layout.beginChange();
+  layout.setZoom(2.9);
+  assert.equal(layout.cancelChange(), true);
+  assert.deepEqual(layout.current, before);
+  // The strokes have the place back as well: it returns with them.
+  change({ strokes: [] });
+  change({ strokes: [stroke] });
+  assert.deepEqual(layout.current, before);
+  assert.deepEqual(layout.list([stroke])[0].place, placeOf(layout));
+});
+
+test("a change that goes on while another picture arrives is taken back to where that picture lay", () => {
+  const { layout, change, open } = createPad({ visibleArea: LYING });
+  open(makePicture("a.png"), { crop: null, fit: LYING, zoom: 2, offsetX: 40, offsetY: 80 });
+  layout.beginChange();
+  layout.setZoom(3);
+  open(makePicture("b.png"));
+  const arrived = layout.current;
+  layout.setZoom(5);
+  assert.equal(layout.cancelChange(), true);
+  assert.deepEqual(layout.current, arrived);
+
+  // The window was changed meanwhile: a picture without strokes lies in the present one.
+  layout.beginChange();
+  layout.setZoom(4);
+  change({ visibleArea: UPRIGHT });
+  layout.cancelChange();
+  assert.equal(layout.current.fit, UPRIGHT);
+  assert.equal(layout.current.zoom, arrived.zoom);
+
+  // Nothing to take back: no change was begun, or the pad has no picture any more.
+  assert.equal(layout.cancelChange(), false);
+  layout.beginChange();
+  layout.clear();
+  assert.equal(layout.cancelChange(), false);
+  assert.equal(layout.current, null);
 });
 

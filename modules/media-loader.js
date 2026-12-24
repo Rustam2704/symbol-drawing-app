@@ -21,17 +21,22 @@ export function decodeXml(buffer, TextDecoderClass = globalThis.TextDecoder) {
   if (startsWith(0xff, 0xfe) || startsWith(0x3c, 0x00, 0x3f, 0x00)) encoding = "utf-16le";
   else if (startsWith(0xfe, 0xff) || startsWith(0x00, 0x3c, 0x00, 0x3f)) encoding = "utf-16be";
   else if (!startsWith(0xef, 0xbb, 0xbf)) {
-    // A declaration that can be read here byte by byte is not in an encoding of two or four bytes a
-    // character, whatever it says: such a name was left behind when the file was saved anew.
     const head = String.fromCharCode(...bytes.subarray(0, 200));
     const declared = /^<\?xml[^>]*?\sencoding\s*=\s*["']([A-Za-z][\w.:-]*)["']/.exec(head)?.[1];
-    if (declared && !/^(utf-?(16|32)|ucs-?[24]|iso-10646-ucs-[24]|unicode)/i.test(declared)) encoding = declared;
+    if (declared) encoding = nameEncoding(declared, TextDecoderClass);
   }
+  return new TextDecoderClass(encoding).decode(bytes);
+}
+
+// What the declaration of a file that could be read byte by byte means. Such a file is not in an
+// encoding of two bytes a character, whatever it says: that name was left behind when the file was
+// saved anew. The browser knows under which names it goes (UTF-16, UCS-2, csUnicode, ...); a name
+// that it does not know at all is taken for UTF-8.
+function nameEncoding(declared, TextDecoderClass) {
   try {
-    return new TextDecoderClass(encoding).decode(bytes);
+    return new TextDecoderClass(declared).encoding.startsWith("utf-16") ? "utf-8" : declared;
   } catch {
-    // A name that the browser does not know.
-    return new TextDecoderClass("utf-8").decode(bytes);
+    return "utf-8";
   }
 }
 

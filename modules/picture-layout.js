@@ -55,6 +55,10 @@ export function createPictureLayout() {
   // The place as a record of the drawing gave it, as long as only the window has changed since:
   // null once the user has moved the picture or strokes hold it.
   let recorded = null;
+  // How the picture lay when the user began a change that may yet be taken back as a whole.
+  let begun = null;
+
+  const remember = () => ({ shown, place, recorded });
 
   function findGround(strokes) {
     for (const stroke of strokes) {
@@ -104,12 +108,14 @@ export function createPictureLayout() {
       recorded = null;
       if (ground) {
         place = ground.place;
-        return;
+      } else {
+        const start = stored || { crop: null, fit: null, zoom, offsetX: 0, offsetY: 0 };
+        const fitted = { ...start, fit: start.fit || visibleArea };
+        place = resize(fitted, { fit: visibleArea }, picture);
+        if (stored) recorded = fitted;
       }
-      const start = stored || { crop: null, fit: null, zoom, offsetX: 0, offsetY: 0 };
-      const fitted = { ...start, fit: start.fit || visibleArea };
-      place = resize(fitted, { fit: visibleArea }, picture);
-      if (stored) recorded = fitted;
+      // A change that is under way goes on over this picture.
+      if (begun) begun = remember();
     },
 
     // To be called when the pad is without a picture.
@@ -118,6 +124,7 @@ export function createPictureLayout() {
       place = null;
       ground = null;
       recorded = null;
+      if (begun) begun = remember();
     },
 
     // To be called when a stroke is finished, before `follow` gets it among the strokes.
@@ -152,6 +159,23 @@ export function createPictureLayout() {
 
     setCrop(crop) {
       return Boolean(shown) && changePlace({ ...place, crop, offsetX: 0, offsetY: 0 });
+    },
+
+    // Around what the user does in one go and may not have meant (a press on the scale that the
+    // system takes away to scroll the page). `cancelChange` puts the picture where it lay at
+    // `beginChange`, with the very numbers: undoing the steps one by one would only come near
+    // them. Answers whether the picture lies differently now.
+    beginChange() {
+      begun = remember();
+    },
+
+    cancelChange() {
+      const before = begun;
+      begun = null;
+      if (!shown || before?.shown !== shown) return false;
+      recorded = before.recorded;
+      // Without strokes the picture follows the window, which may have changed meanwhile.
+      return setPlace(ground ? before.place : resize(before.place, { fit: place.fit }, shown));
     },
 
     // The memory of the drawing as a list of { item, page, place, strokes }, to be stored with it

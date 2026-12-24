@@ -131,7 +131,7 @@ test("the text of a drawing is read in the encoding the file itself names", () =
     assert.equal(decodeXml(new TextEncoder().encode(later).buffer), later);
   }
   // Saved anew as UTF-8 by a program that kept the old declaration.
-  for (const name of ["UTF-16", "utf-16le", "UCS-2", "UTF-32", "ISO-10646-UCS-2"]) {
+  for (const name of ["UTF-16", "utf-16le", "UTF-16BE", "UCS-2", "UTF-32", "ucs-4", "ISO-10646-UCS-2", "csUnicode", "unicodeFEFF", "Unicode"]) {
     const stale = `<?xml version="1.0" encoding="${name}"?><svg>\u9f8d</svg>`;
     assert.equal(decodeXml(new TextEncoder().encode(stale).buffer), stale);
   }
