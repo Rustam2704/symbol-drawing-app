@@ -1094,6 +1094,80 @@ test("a change made while the shared storage could not be used waits for it over
   assert.deepEqual([recordOf(shared).folder, recordOf(shared).penColor], ["other", GREEN]);
 });
 
+test("a part that was not there before waits over a reload like a changed one", (t) => {
+  t.mock.method(console, "warn", () => {});
+  for (const kind of BROWSERS) {
+    const { shared, openTab } = browserOf(kind);
+    openTab().openPage().store.write({ folder: "images", strokes: addStroke() });
+    const page = openTab().openPage();
+    load(page);
+    const accept = shared.setItem;
+    shared.setItem = refuse;
+    const added = { picture: pictureRecord("b.png", { offsetX: 5 }) };
+    assert.deepEqual(changeOn(page, added), { reload: "kept", nextOpening: "failed" }, kind);
+
+    const reloaded = page.reload();
+    shared.setItem = accept;
+    assert.deepEqual(load(reloaded), KEPT, kind);
+    assert.equal(recordOf(shared).picture?.name, "b.png", kind);
+  }
+});
+
+test("strokes that the shared storage has not got make the tab's record no larger than they are", (t) => {
+  t.mock.method(console, "warn", () => {});
+  for (const kind of BROWSERS) {
+    const { shared, tab } = browserWithDrawing(kind);
+    const page = tab.openPage();
+    load(page);
+    shared.setItem = refuse;
+    // The picture that the new stroke is drawn over is told with it, as the pad does.
+    const strokes = addStroke(page.session.strokes, 300);
+    const grounds = [{ picture: page.session.picture, strokes }];
+    assert.deepEqual(page.store.write({ ...page.session, strokes, grounds }), { reload: "kept", nextOpening: "failed" }, kind);
+    assert.equal("waits" in recordOf(page.view), false, kind);
+  }
+});
+
+test("a stroke drawn while the shared storage could not be used gets there after a reload", () => {
+  const [tab, shared] = [memoryStorage(), memoryStorage()];
+  let isUsable = true;
+  const open = () => {
+    const store = createSessionStore({
+      getStorages: () => [tab, isUsable ? shared : null],
+      tab: ensureTabIdentity({ getStorage: () => tab }),
+    });
+    return { store, session: store.read() };
+  };
+  open().store.write({ folder: "images", strokes: addStroke() });
+
+  isUsable = false;
+  const page = open();
+  const drawn = { folder: "images", strokes: addStroke(page.session.strokes, 200) };
+  assert.deepEqual(page.store.write(drawn), { reload: "kept", nextOpening: "unavailable" });
+  const reloaded = open();
+  isUsable = true;
+  assert.deepEqual(load(reloaded), KEPT);
+  assert.equal(recordOf(shared).strokes.length, 2);
+});
+
+test("what no program wrote about a waiting change does not keep the drawing from being read", (t) => {
+  t.mock.method(console, "warn", () => {});
+  const { shared, openTab } = browser();
+  const { tab, store } = openTab();
+  store.write({ folder: "images", strokes: addStroke() });
+  const deep = `${"[".repeat(5000)}${"]".repeat(5000)}`;
+  const record = textOf(tab);
+  for (const waits of ["5", '"all"', "[]", '{"strokes":[1],"picture":5,"grounds":"g"}', `{"folder":${deep}}`]) {
+    tab.setItem("symbolPracticeSession", record.replace(',"strokes":[', `,"waits":${waits},"strokes":[`));
+    // The record of the tab is the only one.
+    shared.removeItem("symbolPracticeSession");
+    const { session, store: reloaded } = openTab(tab);
+    assert.equal(session?.strokes.length, 1, waits.slice(0, 40));
+    assert.equal(session.folder, "images", waits.slice(0, 40));
+    assert.deepEqual(reloaded.write(session), KEPT, waits.slice(0, 40));
+  }
+});
+
 test("the pens of a theme are changed under another tab's drawing as one", () => {
   for (const kind of BROWSERS) {
     const { shared, openTab } = browserWithDrawing(kind);

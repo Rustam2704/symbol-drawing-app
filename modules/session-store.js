@@ -213,8 +213,13 @@ function listFormer(before, fields) {
 // field, so whatever else stands there tells nothing.
 function restoreFormer(content, waits) {
   if (waits === null || typeof waits !== "object") return content;
-  // Without its empty values, like every described content.
-  return JSON.stringify({ ...JSON.parse(content), ...waits }, (key, value) => value ?? undefined);
+  try {
+    // Without its empty values, like every described content.
+    return JSON.stringify({ ...JSON.parse(content), ...waits }, (key, value) => value ?? undefined);
+  } catch {
+    // Nested deeper than can be written again: no program has made it, and it tells nothing.
+    return content;
+  }
 }
 
 // What a stored record is known by: its revision or, when it is damaged or has none, a number made
@@ -505,13 +510,20 @@ export function createSessionStore({
       );
       const nextOpening = writeShared(shared, sharedRecord, isChanged);
       if (nextOpening === "kept") sharedContent = nextContent;
-      // The right to replace the shared record outlives a reload, and so does the knowledge of what
-      // the shared record has not taken, whyever it has not: without it a reloaded page would drop
-      // the change, or put all that it shows over what the other tabs have changed meanwhile. A
-      // record of which all is taken tells nothing, so that a page which only loads changes none.
-      const waits = nextOpening !== "kept" && changed.length ? listFormer(sharedContent, changed) : undefined;
-      const replaces = nextOpening === "failed" ? held.replaces : undefined;
-      const reload = writeTab(own, makeRecord(nextContent, { ...nextLineage, replaces, waits }), nextOpening === "kept");
+      // What a shared storage that is full or cannot be used has not taken, it may take later, also
+      // after a reload: the tab's record keeps the right to replace the shared record, and tells
+      // what of the content waits. Without that a reloaded page would drop the change, or put all
+      // that it shows over what the other tabs have changed meanwhile. Only a change under strokes
+      // that the shared record has can wait so: strokes that it has not got take all with them when
+      // they get there, and what they were drawn over before would only take room that they need.
+      // A record of which all is taken tells nothing, so that a page which only loads changes none.
+      const isWaiting = nextOpening === "failed" || nextOpening === "unavailable";
+      const hasWaitingPart = isWaiting && changed.length > 0 && held.replaces === held.revision;
+      const rights = {
+        replaces: isWaiting ? held.replaces : undefined,
+        waits: hasWaitingPart ? listFormer(sharedContent, changed) : undefined,
+      };
+      const reload = writeTab(own, makeRecord(nextContent, { ...nextLineage, ...rights }), nextOpening === "kept");
       if (reload === "kept" || nextOpening === "kept") {
         content = nextContent;
         lineage = nextLineage;
