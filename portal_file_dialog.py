@@ -187,6 +187,10 @@ def choose_path(*, title, initial_dir, directory=False, client=None):
         if watch is not None:
             Gio.bus_unwatch_name(watch)
         bus.signal_unsubscribe(subscription)
+        # What was taken away above is released by the context it lived in, on its next turn.
+        # Without that turn the context stays, and its descriptor with it, as long as the server runs.
+        while context.iteration(False):
+            pass
         context.pop_thread_default()
 
     if "code" not in outcome:

@@ -168,7 +168,10 @@ def make_item(path, place=None):
     }
 
 
-# How often the names are read while entries keep disappearing from under the list.
+# How often the names are read while entries keep disappearing from under the list. The list is
+# read without the lock of the crops: taking it makes the lock file, and reading a folder must
+# change nothing in it. One crop is over before the second reading; where names still disappear in
+# the last one, another program is at work in the folder, and no reading would be the last word.
 _LIST_READINGS = 5
 
 

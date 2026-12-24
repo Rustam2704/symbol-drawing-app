@@ -1024,7 +1024,11 @@ function releasePointer() {
 }
 
 function startDrawing(event) {
-  // A pointer that is down cannot be pressed again: the end of its former gesture was not reported.
+  // Whether a pointer is down is the browser's knowledge, and the pad only hears of it. A menu or
+  // a dialog of the system may take the release of a gesture and report nothing; with the mouse the
+  // next move tells of the released button (isEndOfMouseDrag), a finger or a pen does not move
+  // then. So a pointer that is down and is pressed again has ended its former gesture: this press
+  // is the first word of it.
   if (event.pointerId === state.activePointer?.id) {
     finishActiveStroke();
     releasePointer();
@@ -1281,6 +1285,8 @@ function findFile(items, { name, folder, type }) {
 // The server refuses a file that is not the listed one any more. Answers what lies under its name
 // now, if that is another state of the file. The list that has the file is out of date, too, and is
 // read again; a list of another folder stays, and the folder of the file is only looked into.
+// A picture that did not load does not tell why: the page gets no answer of the server from an
+// image. The list of the folder does: the file that has this name now, if it is another version.
 async function findChangedFile(item, choice) {
   let found;
   try {
