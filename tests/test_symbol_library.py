@@ -565,14 +565,23 @@ class SymbolCacheTests(unittest.TestCase):
                 self.assertEqual(self.names(), [self.picture.name])
 
     def test_picture_is_flushed_before_it_gets_its_name(self):
-        # The record of the font is written here, so that only the picture is watched below.
-        self.render()
-        self.picture.unlink()
+        fsync = os.fsync
+        flushed = []
+
+        def flush_to_disk(descriptor):
+            # What the system has of the file by now: bytes still held by Python are not in it.
+            status = os.fstat(descriptor)
+            flushed.append((status.st_ino, status.st_size))
+            fsync(descriptor)
+
         steps = Mock()
-        steps.fsync.side_effect, steps.replace.side_effect = os.fsync, os.replace
+        steps.fsync.side_effect, steps.replace.side_effect = flush_to_disk, os.replace
         with patch("os.fsync", steps.fsync), patch("os.replace", steps.replace):
             self.render()
-        self.assertEqual([call[0] for call in steps.mock_calls], ["fsync", "replace"])
+        # The record of the font, then the picture.
+        self.assertEqual([call[0] for call in steps.mock_calls], ["fsync", "replace"] * 2)
+        written = [(self.folder / ".drawn-from").stat(), self.picture.stat()]
+        self.assertEqual(flushed, [(status.st_ino, status.st_size) for status in written])
 
         self.picture.unlink()
         with patch("os.fsync", side_effect=OSError(errno.ENOSPC, "No space left")):

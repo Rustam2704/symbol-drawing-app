@@ -1431,6 +1431,10 @@ class ServerTests(unittest.TestCase):
             folder = Path(directory)
             image = folder / "symbol.png"
             image.write_bytes(b"original")
+            # The name is taken in the archive, so the copy of the original gets another one.
+            archive = folder / ARCHIVE_FOLDER
+            archive.mkdir()
+            (archive / image.name).write_bytes(b"an earlier original")
             crop = {
                 "folder": str(folder),
                 "name": image.name,
@@ -1443,14 +1447,16 @@ class ServerTests(unittest.TestCase):
             self.assertEqual((saved["name"], saved["leftover"]), ("symbol.png", ""))
             self.assertEqual(saved["version"], file_version(image))
             # Folder and name apart: on Linux a backslash in the path text may belong to a name.
-            self.assertEqual((saved["archivedFolder"], saved["archivedName"]), (ARCHIVE_FOLDER, "symbol.png"))
+            self.assertEqual((saved["archivedFolder"], saved["archivedName"]), (ARCHIVE_FOLDER, "symbol.2.png"))
+            self.assertEqual((archive / saved["archivedName"]).read_bytes(), b"original")
+            self.assertEqual((archive / image.name).read_bytes(), b"an earlier original")
 
             # The same request again still speaks of the picture that has been replaced.
             status, _, body = self.request("/api/crop-image", "POST", payload=crop)
             self.assertEqual(status, 400)
             self.assertIn("changed by another program", json.loads(body)["error"])
             self.assertEqual(image.read_bytes(), b"cropped")
-            self.assertEqual([path.name for path in (folder / ARCHIVE_FOLDER).iterdir()], ["symbol.png"])
+            self.assertEqual(sorted(path.name for path in archive.iterdir()), ["symbol.2.png", "symbol.png"])
 
 
 class ServerStartTests(unittest.TestCase):

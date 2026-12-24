@@ -1198,8 +1198,10 @@ test("a tab without an identity knows only its own record as its own", () => {
     assert.equal("tab" in record, false);
     assert.equal("sequence" in record, false);
   }
-  for (const stranger of [{}, { tab: null, sequence: 9 }, { tab: "a", sequence: 9 }]) {
-    const record = { format: 1, ...stranger, strokes: [recordOfStroke(), recordOfStroke()] };
+  // Each has a whole lineage, so that only whose record it is decides.
+  for (const stranger of [{}, { tab: null }, { tab: "a" }]) {
+    const lineage = { page: "1-2-3-z", sequence: 9, ancestors: [] };
+    const record = { format: 1, ...stranger, ...lineage, strokes: [recordOfStroke(), recordOfStroke()] };
     shared.setItem("symbolPracticeSession", JSON.stringify(record));
     assert.equal(store.isBehind(), false);
     assert.equal(reload().session.strokes.length, 1);
