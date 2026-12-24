@@ -46,9 +46,23 @@ from symbol_library import (
     resolve_study_set_folder,
 )
 
-# Zero for what is no number of a port: main() says so, an import of this file goes on.
+LAST_PORT = 65535
+
+
+def read_port(asked):
+    """Return the number of the port that the text names, 0 for anything else."""
+    is_number = asked.isascii() and asked.isdigit() and len(asked) <= len(str(LAST_PORT))
+    return int(asked) if is_number and int(asked) <= LAST_PORT else 0
+
+
+def another_port(port):
+    """A port to advise in place of one that cannot be had: not one of the system's."""
+    return 5173 if port < 1024 else port - 1 if port == LAST_PORT else port + 1
+
+
+# main() says what is wrong with a port that is none; an import of this file goes on.
 PORT_ASKED = os.environ.get("PORT", "5173")
-PORT = int(PORT_ASKED) if PORT_ASKED.isascii() and PORT_ASKED.isdigit() else 0
+PORT = read_port(PORT_ASKED)
 # For the whole question to whatever holds the port, and for all of its answer.
 HOLDER_SECONDS = 2
 HOLDER_BYTES = 64 * 1024
@@ -685,7 +699,7 @@ def leave_taken_port(error, identity):
         # Not taken, as far as anyone can tell: forbidden (a port below 1024) or no such address.
         sys.exit(
             f"Port {PORT} cannot be used ({error.strerror}). Start the app on another port: "
-            f"PORT={PORT + 1 if PORT >= 1024 else 5173} ./start-app.sh"
+            f"PORT={another_port(PORT)} ./start-app.sh"
         )
     if holder is None:
         sys.exit(
@@ -698,7 +712,7 @@ def leave_taken_port(error, identity):
         sys.exit(
             f"Another copy of the drawing app (folder {holder['root']}, process {holder['pid']}) "
             f"holds port {PORT}. Stop it, or start this one on another port: "
-            f"PORT={PORT + 1} ./start-app.sh"
+            f"PORT={another_port(PORT)} ./start-app.sh"
         )
     if holder["stale"] or holder["code"] != identity.code:
         sys.exit(
@@ -710,8 +724,8 @@ def leave_taken_port(error, identity):
 
 
 def main():
-    if not 0 < PORT < 65536:
-        sys.exit(f"PORT must be a number from 1 to 65535, not {PORT_ASKED!r}.")
+    if not 0 < PORT <= LAST_PORT:
+        sys.exit(f"PORT must be a number from 1 to {LAST_PORT}, not {PORT_ASKED[:40]!r}.")
     os.chdir(ROOT)
     # Read before the port is asked for: a file of the program that cannot be read is an
     # error of its own, not a taken port.

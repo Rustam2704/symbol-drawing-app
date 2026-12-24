@@ -124,7 +124,11 @@ class LogLineTests(unittest.TestCase):
         log = io.StringIO()
         with patch("sys.stderr", log):
             handler.log_message("%s", "a\x1b[2J\\b")
-        self.assertRegex(log.getvalue(), r"^127\.0\.0\.1 - - \[[^\]]+\] a\\x1b\[2J\\\\b\n$")
+            handler.log_message("%s %s", "\x7f\x9f\x00\n", "é龍\xa0")
+        first, second = log.getvalue().splitlines()
+        self.assertRegex(first, r"^127\.0\.0\.1 - - \[[^\]]+\] a\\x1b\[2J\\\\b$")
+        # The controls of both halves; text of any language stays.
+        self.assertTrue(second.endswith("] \\x7f\\x9f\\x00\\x0a é龍\xa0"), second)
 
 
 class ServerErrorLogTests(unittest.TestCase):

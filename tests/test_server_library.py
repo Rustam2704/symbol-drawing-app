@@ -127,6 +127,24 @@ class ServerLibraryTests(unittest.TestCase):
             self.assertEqual(item["version"], file_version(image))
             self.assertIn("%E4%BD%A0", item["url"])
 
+    def test_a_listed_link_is_an_item_of_the_folder_that_lists_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory).resolve() / "shown"
+            elsewhere = Path(directory).resolve() / "elsewhere"
+            folder.mkdir()
+            elsewhere.mkdir()
+            (elsewhere / "far.png").write_bytes(b"png")
+            (folder / "near.png").write_bytes(b"png")
+            try:
+                (folder / "link.png").symlink_to(elsewhere / "far.png")
+            except OSError:
+                self.skipTest("links cannot be made here")
+            items = list_library_items(folder)
+            self.assertEqual([item["name"] for item in items], ["link.png", "near.png"])
+            for item in items:
+                self.assertEqual((item["folder"], item["folderPath"]), (str(folder), str(folder)))
+                self.assertEqual(item, make_item(folder / item["name"]))
+
     def test_every_folder_has_one_name_that_leads_back_to_it(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve() / "program"

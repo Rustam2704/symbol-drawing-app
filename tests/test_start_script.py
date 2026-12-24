@@ -46,6 +46,27 @@ class StartScriptTests(unittest.TestCase):
                 self.assertEqual(self.started_in(["sh", str(links / name)], "/"), self.program)
                 self.assertEqual(self.started_in(["sh", f"./{name}"], links), self.program)
 
+    def test_a_link_in_a_folder_that_is_reached_through_a_link(self):
+        # bin -> settings/shell/bin, and in it pad -> ../../../<program>/start-app.sh.
+        real = self.place / "settings" / "shell" / "bin"
+        real.mkdir(parents=True)
+        (real / "pad").symlink_to(Path("..") / ".." / ".." / self.program.name / "start-app.sh")
+        (self.place / "bin").symlink_to(real)
+        self.assertEqual(self.started_in(["sh", str(self.place / "bin" / "pad")], "/"), self.program)
+        self.assertEqual(self.started_in(["sh", "bin/pad"], self.place), self.program)
+
+    def test_a_search_path_for_folders_does_not_lead_elsewhere(self):
+        # Another folder of the program's name, found first by a shell that looks along CDPATH.
+        elsewhere = self.place / "elsewhere"
+        decoy = elsewhere / self.program.name
+        decoy.mkdir(parents=True)
+        (decoy / "server.py").write_text("print('the wrong program')\n", encoding="utf-8")
+        result = subprocess.run(
+            ["sh", f"{self.program.name}/start-app.sh"], cwd=self.place, capture_output=True, text=True,
+            timeout=30, check=True, env={**os.environ, "CDPATH": str(elsewhere)},
+        )
+        self.assertEqual(result.stdout.strip(), str(self.program))
+
     def test_found_on_the_path(self):
         links = self.place / "bin"
         links.mkdir()

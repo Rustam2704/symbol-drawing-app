@@ -357,7 +357,11 @@ class PlaceholderTests(unittest.TestCase):
 
         with patch.dict(symbol_library._missing_glyphs, clear=True):
             found = [symbol_library._font_has_glyph("fake", Font(), character) for character in "一二"]
+            with patch.object(symbol_library, "_open_font", return_value=Font()) as opened:
+                lacking = [symbol_library._font_lacks(("fake", b""), Path("font.ttf"), character) for character in "一二"]
         self.assertEqual(found, [True, False])
+        self.assertEqual(lacking, [False, True])
+        opened.assert_called_with(("fake", b""), Path("font.ttf"))
 
 
 class CharacterRecordTests(unittest.TestCase):
@@ -472,6 +476,14 @@ class FontSourceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Cut font is not whole"):
             symbol_library.generate_study_set("Lesson", "一", ["good", "font"])
         self.assertFalse(self.sets.exists())
+
+    def test_a_folder_without_one_picture_of_strokes_is_missing(self):
+        (self.pictures / ".DS_Store").write_bytes(b"")
+        (self.pictures / "notes.txt").write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "pictures of Strokes are missing"):
+            symbol_library._check_source("svg")
+        (self.pictures / "19968-still.svg").write_bytes(b"<svg/>")
+        symbol_library._check_source("svg")
 
     def test_an_empty_folder_of_pictures_is_missing(self):
         with self.assertRaisesRegex(ValueError, "pictures of Strokes are missing"):
@@ -588,6 +600,20 @@ class SymbolCacheTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "No space left"):
                 self.render()
         self.assertEqual(self.names(), [])
+
+    @unittest.skipIf(os.name == "nt", "such rights are different on Windows")
+    def test_a_font_without_a_cache_folder_that_cannot_be_made_still_tells_what_it_lacks(self):
+        if os.geteuid() == 0:
+            self.skipTest("everything is writable for root")
+        self.folder.rmdir()
+        self.folder.parent.chmod(0o500)
+        self.addCleanup(self.folder.parent.chmod, 0o700)
+        with patch.object(symbol_library, "_font_lacks", return_value=True):
+            self.assertIsNone(self.render())
+        with patch.object(symbol_library, "_font_lacks", return_value=False):
+            with self.assertRaises(PermissionError):
+                self.render()
+        self.draw.assert_not_called()
 
     def test_next_picture_removes_what_a_killed_server_left(self):
         self.leftover.write_bytes(b"half a picture")

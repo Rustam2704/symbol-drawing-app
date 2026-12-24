@@ -337,7 +337,8 @@ def _check_source(font_key):
     if source["kind"] == "svg":
         if path.is_dir():
             with os.scandir(path) as entries:
-                if next(entries, None) is not None:
+                # One picture is enough; a folder with other things only has none.
+                if any(entry.name.endswith("-still.svg") for entry in entries):
                     return
         raise _missing_source(source)
     if not path.is_file():
@@ -480,8 +481,8 @@ def _render_font_png(font_key, character):
     if _read_record(output.parent) == identity and _is_complete_png(output):
         return output
 
-    output.parent.mkdir(parents=True, exist_ok=True)
     try:
+        output.parent.mkdir(parents=True, exist_ok=True)
         with hold(output.with_name(_CACHE_LOCK)) as lock:
             # Looked at again under the lock: an older look must not undo what a newer one stored.
             identity = _source_identity(font_path, _DRAWING)

@@ -63,6 +63,20 @@ class FolderThatCannotBeEnteredTests(unittest.TestCase):
         self.chmod(closed, 0)
         self.assertEqual(self.names(folder), ["b.svg"])
 
+    def test_a_single_entry_that_refuses_to_be_looked_at_does_not_hide_the_others(self):
+        # Some file systems refuse single entries of a folder that can be entered.
+        folder = self.folder("pictures", "a.svg", "b.svg", "c.svg")
+        lstat = os.lstat
+
+        def refusing(path, *args, **kwargs):
+            if os.path.basename(path) == "b.svg":
+                raise PermissionError(13, "Permission denied")
+            return lstat(path, *args, **kwargs)
+
+        with patch("folder_entries.os.lstat", side_effect=refusing), patch("pathlib.Path.is_file", lambda path: path.name != "b.svg" and os.path.isfile(path)):
+            self.assertEqual(examine_entry(folder / "b.svg"), OTHER)
+            self.assertEqual(self.names(folder), ["a.svg", "c.svg"])
+
     def test_a_set_fails_only_when_no_font_of_it_can_be_read(self):
         for mode in (0, 0o644):
             with self.subTest(mode=oct(mode)):

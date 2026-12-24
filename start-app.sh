@@ -9,4 +9,6 @@ while [ -L "$script" ]; do
     *) script=$(dirname "$script")/$target ;;
   esac
 done
-cd "$(dirname "$script")" && exec python3 server.py
+# The folder as it really lies: a ".." after a link is not the folder the link stands in, and
+# CDPATH would look for a folder of that name elsewhere.
+CDPATH= cd -P -- "$(dirname "$script")" && exec python3 server.py

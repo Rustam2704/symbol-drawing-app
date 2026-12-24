@@ -264,17 +264,24 @@ class SecondStartTests(unittest.TestCase):
         self.assertTrue(ended.exception.code.startswith("Another copy of the drawing app"))
 
     def test_what_is_no_port_is_said_before_anything_is_done(self, _chdir):
-        for port, asked in ((0, "abc"), (0, "-5"), (70000, "70000"), (0, "0"), (0, "٥١٧٣")):
+        for asked in ("abc", "-5", "70000", "65536", "0", "", " 5173", "5173 ", "+5173", "٥١٧٣", "9" * 5000):
             with (
-                self.subTest(asked=asked),
-                patch("server.PORT", port),
+                self.subTest(asked=asked[:10]),
+                patch("server.PORT", server.read_port(asked)),
                 patch("server.PORT_ASKED", asked),
                 patch("server.code_identity") as identity,
                 self.assertRaises(SystemExit) as ended,
             ):
                 server.main()
-            self.assertEqual(ended.exception.code, f"PORT must be a number from 1 to 65535, not {asked!r}.")
+            self.assertEqual(
+                ended.exception.code, f"PORT must be a number from 1 to 65535, not {asked[:40]!r}."
+            )
             identity.assert_not_called()
+
+    def test_a_port_is_a_number_from_1_to_65535(self, _chdir):
+        self.assertEqual([server.read_port(asked) for asked in ("1", "5173", "05173", "65535")], [1, 5173, 5173, 65535])
+        self.assertEqual([server.another_port(port) for port in (80, 1023, 1024, 5173, 65534, 65535)],
+                         [5173, 5173, 1025, 5174, 65535, 65534])
 
     def test_the_own_code_that_cannot_be_read_is_not_a_taken_port(self, _chdir):
         with (
