@@ -74,6 +74,7 @@ const {
   sunsetThemeButton,
   chooseFileButton,
   chooseBrowserFilesButton,
+  pageNav,
   appNotice,
   padNotice,
   penSizeInput,
@@ -1187,6 +1188,8 @@ function setFileSource(source) {
   folderPathInput.readOnly = isBrowser;
   chooseFileButton.textContent = isBrowser ? "Choose folder" : "Choose image or PDF";
   chooseBrowserFilesButton.hidden = !isBrowser;
+  // Learn and Generate Symbols are pages of the program's server.
+  pageNav.hidden = isBrowser;
 }
 
 // `place` is where the last session had the picture. Under strokes the layout knows better.
@@ -2042,7 +2045,10 @@ window.addEventListener("pageshow", (event) => {
   window.location.reload();
 });
 
-setFileSource("local");
+// The page of the published site says itself that it has no server (site/head.html). Elsewhere the
+// first request that nobody answers tells it.
+const isPublished = document.querySelector('meta[name="symbol-practice-server"]')?.content === "none";
+setFileSource(isPublished ? "browser" : "local");
 setTheme(state.theme);
 updateMenuSwap();
 fitCanvasToContainer();

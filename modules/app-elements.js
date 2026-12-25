@@ -15,6 +15,7 @@ const selectors = {
   sunsetThemeButton: "#sunsetThemeButton",
   chooseFileButton: "#chooseFileButton",
   chooseBrowserFilesButton: "#chooseBrowserFilesButton",
+  pageNav: ".drawing-page-nav",
   appNotice: "#appNotice",
   padNotice: "#padNotice",
   penSizeInput: "#penSize",

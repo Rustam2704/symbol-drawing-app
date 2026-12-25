@@ -105,6 +105,10 @@ input {
   gap: 7px;
 }
 
+.drawing-page-nav[hidden] {
+  display: none;
+}
+
 .drawing-page-nav a {
   display: block;
   padding: 8px 5px;
