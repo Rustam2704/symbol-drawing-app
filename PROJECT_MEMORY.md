@@ -39,7 +39,10 @@ This file is the durable operational memory for the project. Update it whenever 
 
 ## Current Deployment State
 
-(written after each deployment)
+- 25.12.2026, 00:13 UTC: release `a95792b6eba5ceb1` of commit `d05ae14` (GitHub `main`) was published with `wrangler deploy` from `site/`. Version of the Worker `signs`: `f368768e-3329-4eb7-93dc-d45e0f808221`. The version before it, the separate copy of 14.10.2026: `9cf389e5-7b17-4997-8685-e58b36858be8` (`wrangler rollback 9cf389e5-7b17-4997-8685-e58b36858be8 --name signs` brings it back).
+- The same folder is on the trial address of `signs-staging` (version `11c9525b-a08a-4ee1-b612-e362fabf7146`).
+- Verified on the public address after publishing: `/` and `/sw.js` name the release; `/r/a95792b6eba5ceb1/app.js` answers 200 with `immutable`; in headless Firefox and Chromium a new visitor draws, opens a PDF, deletes, and does all of it again without a network; a browser that still had the worker of the former site showed the former page once more, got the release in the background (17 s in Chromium), and showed it at the next opening, with nothing of the former site left in its storage.
+- Not verified: the tablet app itself (no device was connected).
 
 ## Maintenance Rule
 
