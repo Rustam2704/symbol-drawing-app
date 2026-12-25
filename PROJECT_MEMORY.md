@@ -4,51 +4,43 @@ This file is the durable operational memory for the project. Update it whenever 
 
 ## Production
 
-- Public site: `https://signs.fanatic.space/`
-- Hosting provider: Oracle VPS (`150.136.82.71`) behind the Cloudflare proxy
-- Origin web server: nginx
-- Server web root: `/var/www/signs`
-- nginx site configuration: `/etc/nginx/sites-available/signs.fanatic.space`
-- Source repository: `https://github.com/Rustam2704/symbol-drawing-app`
-- Production branch: `main`
-- Local repository: `D:\projects\Drawing-app`
+- Public site: `https://signs.fanatic.space/` — the pad alone. Learn and Generate Symbols need the program's server and are not published.
+- Hosting: Cloudflare Worker `signs` with static assets, attached by the zone route `signs.fanatic.space/*` (zone `fanatic.space`). Its files are `site/out`, written by `site/src/main.rs`; its settings are `site/wrangler.jsonc` and `site/worker.js`.
+- Behind the Worker: the Oracle VPS (`150.136.82.71`, nginx, web root `/var/www/signs`, configuration `/etc/nginx/sites-available/signs.fanatic.space`). Cloudflare DNS has a proxied `A` record for `signs` that points to it. The Worker passes on every address that is none of its files, so the VPS still answers those (`/learn` and `/generate` there show the pad as it was in July 2026). `wrangler delete` in `site/` gives the whole name back to the VPS.
+- The tablet app "Signs" (`space.fanatic.tab.signs`) is a WebView that opens the public site; it gets a release through the site.
+- Source repository: `https://github.com/Rustam2704/symbol-drawing-app`, production branch `main`.
+- Local repository: `/home/fanatic/ai/claude/symbols/app` (until September 2026: `D:\projects\Drawing-app` on the Windows laptop).
 
 ## Credentials
 
-- Local credential file: `.deploy/access.local.env`
-- The credential file is excluded from Git through `.gitignore`.
-- A valid GitHub PAT for account `Rustam2704` is stored there as `GITHUB_TOKEN`.
-- SSH user: `ubuntu`
-- SSH private key: `D:\Documents\oracle-rustdesk-keys\ssh-key-2026-07-11.key`
-- The key path and server connection facts are also recorded in `.deploy/access.local.env`.
-- Cloudflare changes currently use the authenticated Dashboard browser session; no Cloudflare API token is required for this deployment path.
+- Cloudflare: `wrangler` is logged in on the Linux PC through OAuth (`~/.config/.wrangler`). No Cloudflare token is kept in the project.
+- GitHub: `gh` is logged in on the Linux PC as `Rustam2704`; `git push` uses it.
+- `.deploy/access.local.env` (excluded from Git) existed only on the Windows laptop: a GitHub PAT and the SSH facts of the VPS (user `ubuntu`, key `D:\Documents\oracle-rustdesk-keys\ssh-key-2026-07-11.key`). Publishing no longer goes through the VPS, so nothing here needs them.
 - Do not describe the GitHub PAT as a Cloudflare token.
 
 ## Deployment Model
 
-- `signs.fanatic.space` is not a Cloudflare Pages project. Cloudflare DNS has a proxied `A` record for `signs` pointing to `150.136.82.71`.
-- Publish source changes to GitHub `main`, then deploy only the intended committed web files from that commit to `/var/www/signs` over SSH.
-- Preserve the previous server files under `/var/backups/signs/<UTC timestamp>/` before replacement.
-- Server files are owned by `www-data:www-data` with mode `0644`.
-- nginx gives JS and other static files a seven-day cache lifetime. After replacing cached files, use Cloudflare Dashboard → `fanatic.space` → Caching → Configuration → Custom Purge and purge the exact public URLs.
-- The local ignored helper `.deploy/install-web-files.sh` installs `app.js` and `modules/delete-effect-controller.js` from a Git archive and creates the server backup.
+1. Commit and push to GitHub `main`.
+2. `cd site && cargo run --release` writes `site/out`: the pad's files under `r/<release>/`, the page, `sw.js`, the manifest and `_headers`. The release is named by the bytes of all of it; its name is printed.
+3. `wrangler deploy -c wrangler.staging.jsonc` publishes the folder under the trial address of the Worker `signs-staging` (workers.dev). Look at it there first.
+4. `wrangler deploy` publishes it on `signs.fanatic.space`.
+5. Go back: `wrangler rollback` (the former version of the Worker), or check out the former commit and publish again.
 
-## Current Deployment State
-
-- GitHub `main` is at commit `26bf1e9`; the animation change itself is commit `02c4b97` (`Always play delete particle animations`).
-- On 2026-08-01, committed versions of `app.js` and `modules/delete-effect-controller.js` were deployed over SSH to `/var/www/signs`.
-- Server backup: `/var/backups/signs/20260801T002904Z`.
-- Cloudflare Custom Purge was successfully submitted for:
-  - `https://signs.fanatic.space/app.js?v=layout-independent-undo`
-  - `https://signs.fanatic.space/modules/delete-effect-controller.js`
-- Public verification after the purge returned HTTP 200 for both normal URLs, with fresh Cloudflare cache ages of 10–11 seconds, and neither response contained `prefers-reduced-motion` or `reducedMotion`.
+- Every release has its own addresses, so nothing has to be purged from Cloudflare's or a browser's cache: `/`, `/sw.js` and `/manifest.webmanifest` are always asked for again (`_headers`), and everything below `/r/` never changes.
+- A browser that has opened the site keeps a whole release for work without a network. A newer release is fetched next to it while the page is open and is shown when the page is opened the next time (on the tablet: open with a network, wait about half a minute, close the app, open it again).
+- Until 14.10.2026 the site was the VPS alone, and files were copied to it over SSH (`.deploy/install-web-files.sh` on the Windows laptop, backups under `/var/backups/signs/<UTC timestamp>/`, the last one `20260801T002904Z`). From 14.10.2026 to 25.12.2026 the Worker served a separate copy of the pad with its own fixes (`lenovo-tab-ricing/apps/signs-web`); it is kept in `symbols/sources/live-line-2026-10-14/`.
 
 ## Verification
 
-- Fetch `app.js` and `modules/delete-effect-controller.js` from the public site with a unique cache-busting query parameter.
-- Production is updated only when neither file contains `prefers-reduced-motion` or `reducedMotion`.
-- Do not report deployment success based only on a successful GitHub push.
+- `curl -s https://signs.fanatic.space/ | grep '<base'` names the release that `cargo run --release` printed; `curl -s https://signs.fanatic.space/sw.js | head -1` names the same one.
+- `curl -sI https://signs.fanatic.space/r/<release>/app.js` answers 200 with `immutable`.
+- Open the site: the list says "Choose a local folder…", there are no links to Learn and Generate, a stroke stays after a reload, and the pad opens again with the network switched off.
+- Do not report a deployment as done after the GitHub push alone.
+
+## Current Deployment State
+
+(written after each deployment)
 
 ## Maintenance Rule
 
-After every successful deployment or infrastructure change, record the exact mechanism, server, web root, branch/commit, server backup path, Cloudflare purge action, and public verification result here. Store credential values only in `.deploy/access.local.env`; store private-key paths here, not private-key contents.
+After every successful deployment or infrastructure change, record here the mechanism, the branch and commit, the release, the version of the Worker and the result of the verification. Keep credential values out of this file and out of Git.

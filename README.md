@@ -11,6 +11,21 @@ Linux and macOS: `./start-app.sh`. Windows: `start-app.bat`. Then open <http://1
 - Learn and Generate Symbols read `references/` (see below). A clone from GitHub contains only empty links there; the data has to be copied in.
 - `npm install` is not needed to run the application, only to rebuild the files in `vendor/`.
 
+## The site
+
+<https://signs.fanatic.space> shows the pad alone: Learn and Generate Symbols need the program's server. The site is written out and published from `site/`:
+
+```sh
+cd site
+cargo run --release      # writes site/out
+wrangler deploy          # publishes it (Cloudflare Worker `signs`)
+```
+
+- `site/src/main.rs` copies what the pad loads to `out/r/<release>/` and names the release by the bytes of everything in it. The page (`out/index.html`) is `index.html` with the lines of `site/head.html`: the address of the release, the note that there is no server (the pad then opens folders through the browser and hides the links to the other pages), the manifest and the service worker.
+- `site/sw.js` keeps a whole release for work without a network. A newer release is fetched next to it and takes over once it is stored whole; a page that runs keeps the files of its own release and shows the newer one when it is opened the next time.
+- A page always runs the files of its own release, whatever a browser or an older worker has kept. The local server never has a service worker.
+- `wrangler deploy -c wrangler.staging.jsonc` publishes the same folder under a trial address.
+
 ## Verify
 
 ```powershell
@@ -35,6 +50,7 @@ The command runs the JavaScript unit tests and Python server tests. Browser-leve
 - `modules/library-*`, `web/browser-files.js` — server/browser file access, sorting, request cancellation, and DOM rendering; `modules/library-panel.js` decides whether the panel shows the folder or the pages of the open PDF.
 - `modules/pdf-service.js`, `modules/media-loader.js` — image and PDF decoding.
 - `modules/audio-effects.js`, `modules/sprite-animation.js` — effect resources and animations.
+- `site/` — what the published site adds to the pad, and the program that writes the site out (see "The site").
 - `server.py` — HTTP routes. Answers only the application's own pages (Host, Origin and Sec-Fetch-Site are checked), never files whose name begins with a dot.
 - `native_file_dialogs.py`, `portal_file_dialog.py` — the system's file dialog on Windows/macOS and on Linux.
 - `server_library.py` — validated filesystem and image-data helpers. A crop keeps the original under a free name in `crop-originals-signs-app`, keeps the file's date, and is refused when the file changed after it was opened.

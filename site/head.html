@@ -1,0 +1,11 @@
+    <!-- Lines of the published site only; site/src/main.rs puts them into the page. -->
+    <base href="/r/{{release}}/" />
+    <meta name="symbol-practice-server" content="none" />
+    <meta name="theme-color" content="#1f1d1a" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <script>
+      // The worker keeps the release for work without a network (site/sw.js).
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("/sw.js").catch((error) => console.warn("Without a network the pad will not open.", error));
+      }
+    </script>

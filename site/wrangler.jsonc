@@ -1,0 +1,8 @@
+{
+  "name": "signs",
+  "main": "worker.js",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "routes": [{ "pattern": "signs.fanatic.space/*", "zone_name": "fanatic.space" }],
+  "assets": { "directory": "./out", "binding": "ASSETS", "not_found_handling": "none", "html_handling": "auto-trailing-slash" }
+}

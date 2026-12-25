@@ -1,0 +1,13 @@
+{
+  "name": "Symbol Practice Pad",
+  "short_name": "Signs",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#fbfaf7",
+  "theme_color": "#1f1d1a",
+  "icons": [
+    { "src": "/r/{{release}}/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
