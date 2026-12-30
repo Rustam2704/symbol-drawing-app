@@ -131,18 +131,28 @@ def resolve_selected_library_file(raw_path):
     return file_path
 
 
+def kind_of(path):
+    """Return "image" or "pdf", as the ending of the name says; "" for every other file."""
+    ending = path.suffix.lower()
+    if ending in IMAGE_EXTENSIONS:
+        return "image"
+    return "pdf" if ending in LIBRARY_EXTENSIONS else ""
+
+
 def real_library_file(path):
     """Return the file that a name in a folder stands for; None if it is no picture or PDF.
 
-    A link must lead to one, not only be called like one. Whoever may write into a folder
-    can put a link there, and the server reads with the rights of its user, not with theirs.
+    A link must lead to a file of the kind that its own name says, not only be called like one:
+    the page is told the kind by that name. Whoever may write into a folder can put a link there,
+    and the server reads with the rights of its user, not with theirs.
     """
-    if path.suffix.lower() not in LIBRARY_EXTENSIONS:
+    kind = kind_of(path)
+    if not kind:
         return None
     if not path.is_symlink():
         return path
     real = Path(os.path.realpath(path))
-    return real if real.suffix.lower() in LIBRARY_EXTENSIONS else None
+    return real if kind_of(real) == kind else None
 
 
 def open_library_file(path):
@@ -183,7 +193,7 @@ def make_item(path, place=None):
         "folder": named,
         "folderPath": folder_path,
         "url": file_url(named, path.name),
-        "type": "pdf" if path.suffix.lower() == ".pdf" else "image",
+        "type": kind_of(path),
         "mime": type_of(path.name),
         "mtime": stat.st_mtime,
         "ctime": stat.st_ctime,

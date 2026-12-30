@@ -11,6 +11,7 @@ import sys
 import time
 import traceback
 from email.utils import formatdate
+from io import BytesIO
 from pathlib import Path
 
 from native_file_dialogs import DialogAbandoned, select_image_folder, select_image_or_pdf
@@ -24,9 +25,11 @@ from server_library import (
     file_url,
     file_version,
     folder_name,
+    kind_of,
     list_library_items,
     make_item,
     open_library_file,
+    real_library_file,
     refuse_unreadable_name,
     resolve_folder,
     resolve_named_file,
@@ -175,6 +178,14 @@ def open_in_file_manager(folder):
     )
 
 
+def own_hosts(port):
+    """The names by which a browser calls the server on this port."""
+    names = {"127.0.0.1", "localhost"}
+    hosts = {f"{name}:{port}" for name in names}
+    # The port that "http" means by itself is left out of the address.
+    return hosts | names if port == 80 else hosts
+
+
 def is_hidden(typed_path, real_path, root, real_root):
     """Whether an address of the program leads to a file or folder whose name begins with a dot.
 
@@ -263,11 +274,11 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
     def is_own_request(self):
         """True only for the pad's own pages: other sites in the same browser get no answer."""
         host = (self.headers.get("Host") or "").lower()
-        own_hosts = {f"{name}:{self.server.server_port}" for name in ("127.0.0.1", "localhost")}
-        if host not in own_hosts:
+        hosts = own_hosts(self.server.server_port)
+        if host not in hosts:
             return False
         origin = self.headers.get("Origin")
-        if origin and origin.lower() not in {f"http://{name}" for name in own_hosts}:
+        if origin and origin.lower() not in {f"http://{name}" for name in hosts}:
             return False
         site = self.headers.get("Sec-Fetch-Site")
         if site in {None, "same-origin", "none"}:
@@ -284,6 +295,10 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
     def send_head(self):
         relative = self.target.path
         path = Path(self.translate_path(relative))
+        if "\0" in str(path):
+            # No file can have such a name, and the system takes no question about it.
+            self.send_error(404)
+            return None
         if path.is_dir() and relative != "/":
             self.send_error(404)
             return None
@@ -294,8 +309,11 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
             # .git, .deploy and the like are not part of the site.
             self.send_error(404)
             return None
-        # The pages with an address of their own are no files under that address.
-        if self.refuses_page(ROOT / PAGES[relative] if relative in PAGES else path):
+        if kind_of(path) and not real_library_file(path):
+            # The same answer as at the other address of the file, /api/file.
+            self.send_error(404)
+            return None
+        if self.refuses_page(path):
             return None
         self.content_policy = file_policy(path)
         if "If-Modified-Since" in self.headers and path.is_file():
@@ -324,12 +342,16 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(STALE_PAGE)))
         self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(STALE_PAGE)
+        self.send_body(BytesIO(STALE_PAGE))
         return True
 
+    def send_body(self, source):
+        """Send what follows the headers. The answer to HEAD is the one to GET without it."""
+        if self.command != "HEAD":
+            shutil.copyfileobj(source, self.wfile)
+
     def do_HEAD(self):
-        self.answer(super().do_HEAD)
+        self.answer(self.route_get)
 
     def do_GET(self):
         self.answer(self.route_get)
@@ -396,7 +418,10 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
             self.send_json(200, {"ok": True, "fonts": fonts})
             return
 
-        super().do_GET()
+        if self.command == "HEAD":
+            super().do_HEAD()
+        else:
+            super().do_GET()
 
     def route_post(self):
         path = self.target.path
@@ -456,7 +481,7 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        self.send_body(BytesIO(body))
 
     def send_hanzi(self):
         try:
@@ -527,7 +552,7 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
             self.send_header("Content-Length", str(status.st_size))
             self.end_headers()
             try:
-                shutil.copyfileobj(handle, self.wfile)
+                self.send_body(handle)
             except OSError:
                 # The headers are out: a second answer would become part of the picture.
                 self.close_connection = True
@@ -575,8 +600,7 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(body)
+        self.send_body(BytesIO(body))
 
     def read_json(self, limit=JSON_LIMIT):
         if self.headers.get_content_type() != "application/json":

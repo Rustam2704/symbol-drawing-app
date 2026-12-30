@@ -8,7 +8,7 @@ import stat
 import sys
 import tempfile
 import unittest
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from email.utils import formatdate
 from http.client import HTTPConnection, RemoteDisconnected
 from pathlib import Path
@@ -1056,13 +1056,21 @@ class ServerTests(unittest.TestCase):
         if payload is not None:
             body = json.dumps(payload)
             headers["Content-Type"] = "application/json"
-        connection = HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
+        connection = HTTPConnection(*self.server.server_address, timeout=10)
         try:
             connection.request(method, path, body=body, headers=headers)
             response = connection.getresponse()
             return response.status, response.headers, response.read()
         finally:
             connection.close()
+
+    def sent_bytes(self, path, method):
+        """Everything before and after the end of the headers: http.client reads no body of a HEAD answer."""
+        address = self.server.server_address
+        with socket.create_connection(address, timeout=10) as connection:
+            connection.sendall(f"{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{address[1]}\r\n\r\n".encode("ascii"))
+            with connection.makefile("rb") as answer:
+                return answer.read().partition(b"\r\n\r\n")[::2]
 
     def test_server_uses_daemon_threads_and_never_shares_its_port_on_windows(self):
         self.assertTrue(DrawingAppServer.daemon_threads)
@@ -1121,6 +1129,31 @@ class ServerTests(unittest.TestCase):
         for headers in own:
             with self.subTest(headers=headers):
                 self.assertEqual(self.request("/index.html", headers=headers)[0], 200)
+
+    def test_a_host_without_a_port_is_this_server_only_on_the_port_of_http(self):
+        port = self.server.server_port
+        bare = [
+            {"Host": "127.0.0.1"},
+            {"Host": "localhost"},
+            {"Host": "127.0.0.1", "Origin": "http://127.0.0.1", "Sec-Fetch-Site": "same-origin"},
+        ]
+        foreign = [
+            {"Host": "pad.example"},
+            {"Host": f"127.0.0.1:{port}"},
+            {"Host": "127.0.0.1", "Origin": "http://pad.example"},
+            {"Host": "127.0.0.1", "Origin": "https://127.0.0.1"},
+            {"Host": "127.0.0.1", "Sec-Fetch-Site": "cross-site"},
+        ]
+        for headers in (*bare, {"Host": f"127.0.0.1:{port}", "Origin": "http://127.0.0.1"}):
+            with self.subTest(port=port, headers=headers):
+                self.assertEqual(self.request("/api/server", headers=headers)[0], 403)
+        with patch.object(self.server, "server_port", 80):
+            for headers in (*bare, {"Host": "127.0.0.1:80"}):
+                with self.subTest(port=80, headers=headers):
+                    self.assertEqual(self.request("/api/server", headers=headers)[0], 200)
+            for headers in foreign:
+                with self.subTest(port=80, headers=headers):
+                    self.assertEqual(self.request("/api/server", headers=headers)[0], 403)
 
     def test_other_sites_cannot_put_a_page_into_a_frame(self):
         for destination in ("iframe", "frame", "embed", "object", None):
@@ -1232,6 +1265,127 @@ class ServerTests(unittest.TestCase):
                     self.assertEqual(self.request(address + name)[0], 404)
                     self.assertEqual(self.request("/api/crop-image", "POST", payload=crop)[0], 400)
                     self.assertEqual(names_in(folder), before)
+
+    @unittest.skipIf(sys.platform == "win32", "links need special rights there")
+    def test_a_name_stands_for_the_same_file_at_both_of_its_addresses(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, outside = (Path(directory).resolve() / name for name in ("pad", "outside"))
+            for folder in (root / "images", root / "assets", outside / "references"):
+                folder.mkdir(parents=True)
+            contents = {
+                outside / "key": b"private",
+                outside / "far.jpg": b"far picture",
+                outside / "references" / "x.svg": b"<svg/>",
+                root / "assets" / "icon.png": b"icon",
+                root / "images" / "own.png": b"picture",
+                root / "images" / "own.pdf": b"document",
+            }
+            for path, content in contents.items():
+                path.write_bytes(content)
+            (root / "references").symlink_to(outside / "references")
+            (root / "images" / "notes.txt").symlink_to(outside / "key")
+            links = {
+                "far.png": (outside / "far.jpg", b"far picture"),
+                "near.webp": ("own.png", b"picture"),
+                "twice.png": ("far.png", b"far picture"),
+                "same.PDF": ("own.pdf", b"document"),
+                "key.png": (outside / "key", None),
+                "key.pdf": (outside / "key", None),
+                "document.png": ("own.pdf", None),
+                "picture.pdf": ("own.png", None),
+                "gone.png": ("none.png", None),
+            }
+            for name, (target, _) in links.items():
+                (root / "images" / name).symlink_to(target)
+            shown = {"own.png": b"picture", "own.pdf": b"document"}
+            shown |= {name: content for name, (_, content) in links.items() if content}
+            before = names_in(root / "images")
+
+            with patch("server.ROOT", root), program_at(root):
+                for name in (*shown, *links):
+                    status = 200 if name in shown else 404
+                    for address in (f"/images/{name}", f"/api/file?dir=images&name={name}"):
+                        with self.subTest(address=address):
+                            answered, _, body = self.request(address)
+                            self.assertEqual(answered, status)
+                            if name in shown:
+                                self.assertEqual(body, shown[name])
+                            self.assertEqual(self.request(address, "HEAD")[0], status)
+                listed = json.loads(self.request("/api/images")[2])["items"]
+                self.assertEqual({item["name"] for item in listed}, set(shown))
+
+                crop = {"folder": "images", "name": "document.png", "dataUrl": "data:image/png;base64,cG5n"}
+                self.assertEqual(self.request("/api/crop-image", "POST", payload=crop)[0], 400)
+                self.assertEqual(names_in(root / "images"), before)
+                with self.assertRaisesRegex(ValueError, "not supported"):
+                    resolve_selected_library_file(root / "images" / "document.png")
+
+                # Only the last name of an address is judged, and only what is named like a picture or a PDF.
+                for address, content in (
+                    ("/assets/icon.png", b"icon"), ("/references/x.svg", b"<svg/>"), ("/images/notes.txt", b"private"),
+                ):
+                    with self.subTest(address=address):
+                        self.assertEqual(self.request(address)[::2], (200, content))
+                        self.assertEqual(self.request(address, "HEAD")[0], 200)
+
+    def test_an_address_that_no_file_can_have_is_not_found(self):
+        for path in ("/%00", "/app.js%00", "/images/%00.png", "/modules%00/", "/learn%00"):
+            for method in ("GET", "HEAD"):
+                with (
+                    self.subTest(path=path, method=method),
+                    patch("server.DrawingAppHandler.log_message") as log,
+                ):
+                    self.assertEqual(self.request(path, method)[0], 404)
+                    self.assertNotIn("failed", str(log.call_args_list))
+
+    def test_head_is_answered_like_get_without_the_body(self):
+        def without_date(head):
+            return [line for line in head.split(b"\r\n") if not line.startswith(b"Date:")]
+
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "symbol.png").write_bytes(b"picture")
+            place = f"dir={quote(directory)}"
+            for path, status in (
+                ("/", 200),
+                ("/app.js", 200),
+                ("/learn", 200),
+                ("/generate", 200),
+                ("/api/server", 200),
+                ("/api/symbol-fonts", 200),
+                (f"/api/images?{place}", 200),
+                (f"/api/images?{place}/gone", 400),
+                (f"/api/file?{place}&name=symbol.png", 200),
+                (f"/api/file?{place}&name=symbol.png&v=1", 409),
+                (f"/api/file?{place}&name=gone.png", 404),
+                ("/api/select-file", 404),
+            ):
+                with self.subTest(path=path), patch("server.DrawingAppHandler.log_message"):
+                    head, body = self.sent_bytes(path, "GET")
+                    self.assertEqual(int(head.split()[1]), status)
+                    self.assertIn(b"Content-Length: %d" % len(body), without_date(head))
+                    head_only, rest = self.sent_bytes(path, "HEAD")
+                    self.assertEqual(without_date(head_only), without_date(head))
+                    self.assertEqual(rest, b"")
+
+    def test_a_head_request_leaves_nothing_in_a_connection_that_stays_open(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            # The server speaks HTTP/1.0 and closes the connection itself; then nothing left in it would show.
+            patch.object(DrawingAppHandler, "protocol_version", "HTTP/1.1"),
+            closing(HTTPConnection(*self.server.server_address, timeout=10)) as connection,
+        ):
+            (Path(directory) / "symbol.png").write_bytes(b"picture")
+            connection.connect()
+            line = connection.sock
+            for path in ("/learn", "/api/server", f"/api/file?dir={quote(directory)}&name=symbol.png", "/app.js"):
+                for method in ("HEAD", "GET"):
+                    with self.subTest(path=path, method=method):
+                        connection.request(method, path)
+                        response = connection.getresponse()
+                        length = int(response.headers["Content-Length"])
+                        self.assertEqual(response.status, 200)
+                        self.assertEqual(len(response.read()), length if method == "GET" else 0)
+                        self.assertIs(connection.sock, line)
 
     def test_a_head_request_passes_the_same_gate(self):
         link = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
