@@ -4,7 +4,7 @@
 // A release is kept whole, for work without a network. Its files have addresses of their own, so
 // a page always runs the code it was published with, and what an interrupted install has stored
 // is still right. A newer release takes over as soon as it is stored whole; a page that runs is not
-// touched by that and gets the newer one when it is opened the next time.
+// reloaded by that and gets the newer one when it is opened the next time.
 const STORE = "symbol-practice-pad";
 const CACHE = `${STORE}:${RELEASE}`;
 const PAGE = "/";
@@ -43,8 +43,11 @@ async function fetchWhole(path, options) {
   return response;
 }
 
-// Pages of the release that was active until now may still run, so its files stay for as long as
-// this release is the active one. Whatever else is stored belongs to nothing that can still run.
+// Two releases stay stored: this one and the one that was active until now, whose pages may still
+// run. A page that is two releases behind loses its store, and the site has only the newest release:
+// what such a page still asks for can come only from the browser's own cache, which may keep the files
+// of a release for a year. That is enough: a file is missing only if the site was published twice
+// while one page stayed open and the browser has dropped the file, and opening the page again helps.
 // The release is written down before anything is removed: a worker that is stopped in between
 // leaves too much behind, never too little.
 async function takeOver() {
