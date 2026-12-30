@@ -1653,6 +1653,24 @@ test("a page is not behind a storage that cannot be read", () => {
   assert.equal(createSessionStore({ getStorages: refuse }).isBehind(), false);
 });
 
+test("a write does not fetch the tab's own record", (t) => {
+  const { tab, store } = browser().openTab();
+  const fetched = t.mock.method(tab, "getItem");
+  for (const strokes of [addStroke(), addStroke(addStroke()), addStroke(addStroke())]) {
+    assert.deepEqual(store.write({ folder: "images", strokes }), { reload: "kept", nextOpening: "kept" });
+  }
+  assert.equal(fetched.mock.callCount(), 0);
+});
+
+test("a shared storage that cannot be read does not keep a drawing from its tab", (t) => {
+  t.mock.method(console, "warn", () => {});
+  const { shared, openTab } = browser();
+  const { store, reload } = openTab();
+  shared.getItem = refuse;
+  assert.deepEqual(store.write(drawing()), { reload: "kept", nextOpening: "failed" });
+  assert.deepEqual(reload().session.strokes, RESTORED_STROKES);
+});
+
 test("forbidden storage does not stop the application", () => {
   const forbidden = createSessionStore({
     getStorages() {

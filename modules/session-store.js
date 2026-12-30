@@ -109,6 +109,14 @@ function readSession(saved) {
   };
 }
 
+// The one rule for which text is a record that brings a drawing back: what it holds, as it is stored
+// and as the session made of it. Throws for any other text, and where there is none.
+function readRecord(text) {
+  const saved = JSON.parse(text);
+  if (saved?.format !== FORMAT) throw new Error("The record has another format.");
+  return { saved, session: readSession(saved) };
+}
+
 // The name "strokes" must not stand in a record before the strokes themselves: STROKES_START.
 function packGrounds(grounds, strokes) {
   const numbers = new Map(strokes.map((stroke, index) => [stroke, index]));
@@ -228,8 +236,10 @@ export function createSessionStore({
 } = {}) {
   const packedStrokes = new WeakMap();
   // The strokes this tab read or wrote last, their revision, and what the shared record that they
-  // may replace is known by. The last two differ only while a change of the strokes has not found
-  // room in the shared storage.
+  // may replace is known by, null for none. The last two differ only while this page has not got the
+  // revision into the shared storage: there is no room, the storage cannot be used, or it has another
+  // record and the strokes got their revision here without a change (nothing usable was read, or a
+  // record without a revision or with damaged strokes).
   let held;
   // The whole record of the tab as this store read or wrote it last, null when there was none.
   // Another text there was written by a later page of the tab.
@@ -263,16 +273,17 @@ export function createSessionStore({
     }
   }
 
-  // The tab's record and the shared one: null where there is none, undefined where nothing can be read.
-  function readTexts() {
-    return storages().map((storage) => {
-      try {
-        return storage?.getItem(KEY);
-      } catch {
-        return undefined;
-      }
-    });
+  // The record of a storage: null where there is none, undefined where nothing can be read.
+  function readText(storage) {
+    try {
+      return storage?.getItem(KEY);
+    } catch {
+      return undefined;
+    }
   }
+
+  // The tab's record and the shared one.
+  const readTexts = () => storages().map(readText);
 
   // The lineage of the shared record, null when it holds the drawing of another tab.
   function readSharedLineage(text) {
@@ -320,10 +331,9 @@ export function createSessionStore({
     if (known) return known.strokes;
     let strokes = null;
     try {
-      const saved = JSON.parse(text);
-      if (saved?.format === FORMAT) strokes = readSession(saved).strokes.length;
+      strokes = readRecord(text).session.strokes.length;
     } catch {
-      // Damaged: `read` goes on to the other record.
+      // `read` goes on to the other record.
     }
     counted = [{ text, strokes }, ...counted].slice(0, 2);
     return strokes;
@@ -412,16 +422,14 @@ export function createSessionStore({
       tabRecord = own ?? null;
       for (const text of inReadingOrder(own, shared)) {
         try {
-          const saved = JSON.parse(text || "null");
-          if (saved?.format !== FORMAT) continue;
-          const session = readSession(saved);
+          const { saved, session } = readRecord(text);
           remember(saved, session.strokes);
           content = describe(saved, held.revision);
           sharedContent = content;
           lineage = tab === null ? null : readLineage(saved);
           return session;
         } catch {
-          // Damaged or written by another version: the other record may be a usable one.
+          // Missing, damaged or written by another version: the other record may be a usable one.
         }
       }
       return null;
@@ -463,7 +471,7 @@ export function createSessionStore({
       // still have to find it. What is changed here besides the strokes is then no version of its
       // own: the earlier pages of this tab could not find it and would go on from the version before,
       // and this page would never learn of their strokes.
-      const drawer = readDrawer(readTexts()[1], revision);
+      const drawer = readDrawer(readText(shared), revision);
       const isOfAnotherTab = drawer !== null && drawer.line.tab !== tab;
       // The same content keeps its lineage, so that a page which only loads changes no record.
       const isSameVersion = lineage !== null && (isOfAnotherTab || nextContent === content);
