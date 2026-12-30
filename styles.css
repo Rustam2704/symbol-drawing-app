@@ -479,6 +479,8 @@ input {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  /* Unlike hidden, clip is no scroll box: .pad-notice sticks to the window, not to the pad. */
+  overflow: clip;
   border: 1px solid rgba(94, 86, 74, 0.24);
   border-radius: 8px;
   background: var(--paper);
@@ -560,15 +562,16 @@ input {
   background: var(--accent-strong);
 }
 
-/* A state of the drawing itself, told where the user looks while drawing. */
+/* A state of the drawing itself, told where the user looks while drawing: at the top of the
+   part of the pad that is in the window. It is alone in the flow (the canvases are absolute),
+   so it moves nothing. */
 .pad-notice {
-  position: absolute;
+  position: sticky;
   top: 8px;
-  right: 12px;
-  left: 12px;
   z-index: 3;
   width: fit-content;
-  margin: 0 auto;
+  max-width: calc(100% - 24px);
+  margin: 8px auto;
   padding: 6px 10px;
   border: 1px solid rgba(94, 86, 74, 0.24);
   border-radius: 8px;
