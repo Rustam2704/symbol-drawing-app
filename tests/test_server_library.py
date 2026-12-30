@@ -3,6 +3,7 @@ import errno
 import io
 import json
 import os
+import socket
 import stat
 import sys
 import tempfile
@@ -346,9 +347,9 @@ class ServerLibraryTests(unittest.TestCase):
             root = Path(directory).resolve()
             for name in ("originals", "links"):
                 (root / name).mkdir()
-            (root / "originals" / "no-extension").write_bytes(b"image")
+            (root / "originals" / "scan.jpg").write_bytes(b"image")
             link = root / "links" / "symbol.png"
-            link.symlink_to(root / "originals" / "no-extension")
+            link.symlink_to(root / "originals" / "scan.jpg")
             (root / "shortcut").symlink_to(root / "links")
 
             self.assertEqual(resolve_selected_library_file(link), link)
@@ -1128,6 +1129,125 @@ class ServerTests(unittest.TestCase):
                 headers["Sec-Fetch-Dest"] = destination
             with self.subTest(destination=destination):
                 self.assertEqual(self.request("/", headers=headers)[0], 403)
+
+    def test_the_gate_the_handlers_and_the_files_read_one_address(self):
+        # Read as "/" with parameters, these would pass for the pad and open a folder.
+        targets = ["/;%2f..%2fimages%2f", "/;%2f..%2fimages", "/learn;x", "/api/server;x"]
+        link = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
+        for target in targets:
+            for headers in ({}, link):
+                with self.subTest(target=target, headers=headers):
+                    status, received, body = self.request(target, headers=headers)
+                    self.assertEqual(status, 403 if headers and target.startswith("/api/") else 404)
+                    self.assertNotIn("Location", received)
+                    self.assertNotIn(b"Directory listing", body)
+        # The query is no part of what is looked for.
+        self.assertEqual(self.request("/app.js?a;b")[0], 200)
+
+    def test_a_target_that_is_no_address_of_this_server_is_refused_unread(self):
+        port = self.server.server_port
+        targets = [
+            "//modules/", "//api/server", "http://example.org/api/server", f"http://127.0.0.1:{port}/api/server",
+            f"http://127.0.0.1:{port}/api/select-folder", "x://..%2fimages/", "http://[", "images/", "?", "*",
+        ]
+        for target in targets:
+            for method in ("GET", "HEAD", "POST"):
+                with (
+                    self.subTest(target=target, method=method),
+                    patch("server.DrawingAppHandler.is_own_request") as gate,
+                    patch("server.DrawingAppHandler.translate_path") as looked_for,
+                    patch("server.DrawingAppHandler.log_message"),
+                ):
+                    self.assertEqual(self.request(target, method, {"Host": f"127.0.0.1:{port}"})[0], 400)
+                    gate.assert_not_called()
+                    looked_for.assert_not_called()
+
+    def test_unforeseen_error_of_a_head_request_is_answered_without_a_body(self):
+        port = self.server.server_port
+        with (
+            patch("server.DrawingAppHandler.send_head", side_effect=RuntimeError("broken")),
+            patch("server.DrawingAppHandler.log_message") as log,
+            socket.create_connection(("127.0.0.1", port), timeout=10) as connection,
+        ):
+            connection.sendall(f"HEAD / HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode("ascii"))
+            with connection.makefile("rb") as answer:
+                head, separator, body = answer.read().partition(b"\r\n\r\n")
+        self.assertEqual((head.split()[1:2], separator, body), ([b"500"], b"\r\n\r\n", b""))
+        log.assert_called_once()
+
+    @unittest.skipIf(sys.platform == "win32", "links need special rights there")
+    def test_a_link_named_like_a_picture_gives_no_file_of_another_kind(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory).resolve() / "shared"
+            folder.mkdir()
+            private = Path(directory).resolve() / "key"
+            private.write_bytes(b"private")
+            picture = Path(directory).resolve() / "elsewhere.jpg"
+            picture.write_bytes(b"picture")
+            for name, target in (("key.png", private), ("again.pdf", folder / "key.png"), ("photo.png", picture)):
+                (folder / name).symlink_to(target)
+            address = f"/api/file?dir={quote(str(folder))}&name="
+
+            listed = json.loads(self.request(f"/api/images?dir={quote(str(folder))}")[2])["items"]
+            self.assertEqual([item["name"] for item in listed], ["photo.png"])
+            self.assertEqual(self.request(f"{address}photo.png")[::2], (200, b"picture"))
+            for name in ("key.png", "again.pdf"):
+                with self.subTest(name=name):
+                    status, _, body = self.request(f"{address}{name}")
+                    self.assertEqual((status, b"private" in body), (404, False))
+                    with self.assertRaises(ValueError):
+                        resolve_selected_library_file(str(folder / name))
+
+            # The original that a crop keeps would be a plain copy, open to everyone.
+            crop = {"folder": str(folder), "name": "key.png", "dataUrl": "data:image/png;base64,cG5n"}
+            self.assertEqual(self.request("/api/crop-image", "POST", payload=crop)[0], 400)
+            self.assertEqual(names_in(folder), ["again.pdf", "key.png", "photo.png"])
+
+            # The link takes the place of a picture after that one was looked at.
+            with patch("server_library.real_library_file", side_effect=lambda path: path):
+                self.assertEqual(self.request(f"{address}key.png")[0], 404)
+                self.assertEqual(self.request("/api/crop-image", "POST", payload=crop)[0], 400)
+            self.assertEqual(names_in(folder), ["again.pdf", "key.png", "photo.png"])
+
+    @unittest.skipIf(sys.platform == "win32", "no pipes there, and links need special rights")
+    def test_a_link_is_listed_and_served_only_when_it_leads_to_a_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory).resolve()
+            (folder / "b.PNG").write_bytes(b"picture")
+            (folder / "d.png").mkdir()
+            os.mkfifo(folder / "p")
+            nowhere = {"loop.png": "loop.png", "gone.png": "none.png", "dir.png": "d.png", "pipe.png": "p",
+                       "long.png": "x" * 300 + ".png"}
+            for name, target in {**nowhere, "mid.png": "b.PNG", "two.png": "mid.png"}.items():
+                (folder / name).symlink_to(target)
+            before = names_in(folder)
+            address = f"/api/file?dir={quote(str(folder))}&name="
+            items = json.loads(self.request(f"/api/images?dir={quote(str(folder))}")[2])["items"]
+            self.assertEqual(sorted(item["name"] for item in items), ["b.PNG", "mid.png", "two.png"])
+            for item in items:
+                self.assertEqual(self.request(item["url"])[::2], (200, b"picture"))
+            for name in nowhere:
+                crop = {"folder": str(folder), "name": name, "dataUrl": "data:image/png;base64,cG5n"}
+                with self.subTest(name=name):
+                    self.assertEqual(self.request(address + name)[0], 404)
+                    self.assertEqual(self.request("/api/crop-image", "POST", payload=crop)[0], 400)
+                    self.assertEqual(names_in(folder), before)
+
+    def test_a_head_request_passes_the_same_gate(self):
+        link = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
+        other = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors"}
+        for target, sent, status in (("/app.js", link, 200), ("/api/server", link, 403), ("/app.js", other, 403)):
+            with self.subTest(target=target, headers=sent):
+                self.assertEqual(self.request(target, "HEAD", sent)[0], status)
+
+    def test_nothing_sent_behind_a_refused_target_is_run(self):
+        address = ("127.0.0.1", self.server.server_port)
+        rest = f" HTTP/1.1\r\nHost: 127.0.0.1:{address[1]}\r\nConnection: keep-alive\r\n\r\n"
+        with patch("server.DrawingAppHandler.log_message"), socket.create_connection(address, 10) as line:
+            line.sendall(f"GET //x{rest}GET /api/server{rest}".encode("ascii"))
+            with line.makefile("rb") as answers:
+                received = answers.read()
+        self.assertEqual((received.split()[1], received.count(b"HTTP/1.")), (b"400", 1))
 
     def test_every_answer_forbids_framing(self):
         with tempfile.TemporaryDirectory() as directory:

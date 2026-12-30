@@ -1,5 +1,5 @@
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlsplit
 import errno
 import hashlib
 import json
@@ -19,7 +19,6 @@ from program_log import ESCAPES as LOG_ESCAPES, say
 from server_library import (
     IMAGE_EXTENSIONS,
     IMAGES_DIR,
-    LIBRARY_EXTENSIONS,
     ROOT,
     decode_image_data_url,
     file_url,
@@ -27,6 +26,7 @@ from server_library import (
     folder_name,
     list_library_items,
     make_item,
+    open_library_file,
     refuse_unreadable_name,
     resolve_folder,
     resolve_named_file,
@@ -246,6 +246,20 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         super().end_headers()
 
+    def parse_request(self):
+        """Read what is asked for, once: the gate, the handlers and the files all go by this reading."""
+        if not super().parse_request():
+            return False
+        # As it was sent: the base class shortens "//" at the beginning. What follows "//" is the
+        # name of a host, as in "http://...", which is what a proxy is asked for, not this server.
+        self.path = self.requestline.split()[1]
+        if not self.path.startswith("/") or self.path.startswith("//"):
+            self.send_error(400)
+            return False
+        # No parameters after ";" are split off: for the files they are a part of the name.
+        self.target = urlsplit(self.path)
+        return True
+
     def is_own_request(self):
         """True only for the pad's own pages: other sites in the same browser get no answer."""
         host = (self.headers.get("Host") or "").lower()
@@ -264,12 +278,12 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
             self.command in {"GET", "HEAD"}
             and self.headers.get("Sec-Fetch-Mode") == "navigate"
             and self.headers.get("Sec-Fetch-Dest") == "document"
-            and not urlparse(self.path).path.startswith("/api/")
+            and not self.target.path.startswith("/api/")
         )
 
     def send_head(self):
-        relative = urlparse(self.path).path
-        path = Path(self.translate_path(self.path))
+        relative = self.target.path
+        path = Path(self.translate_path(relative))
         if path.is_dir() and relative != "/":
             self.send_error(404)
             return None
@@ -315,10 +329,7 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
         return True
 
     def do_HEAD(self):
-        if not self.is_own_request():
-            self.send_error(403)
-            return
-        super().do_HEAD()
+        self.answer(super().do_HEAD)
 
     def do_GET(self):
         self.answer(self.route_get)
@@ -346,12 +357,12 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
     def route_get(self):
         # A link in a letter or on another site may lead here: nothing that is asked for with
         # GET changes a file or shows a window.
-        parsed = urlparse(self.path)
-        if parsed.path in PAGES:
-            self.send_page(PAGES[parsed.path])
+        path = self.target.path
+        if path in PAGES:
+            self.send_page(PAGES[path])
             return
 
-        if parsed.path == "/api/server":
+        if path == "/api/server":
             self.send_json(
                 200,
                 {
@@ -364,23 +375,23 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
             )
             return
 
-        if parsed.path == "/api/images":
+        if path == "/api/images":
             self.send_images()
             return
 
-        if parsed.path == "/api/file":
+        if path == "/api/file":
             self.send_file()
             return
 
-        if parsed.path == "/api/hanzi":
+        if path == "/api/hanzi":
             self.send_hanzi()
             return
 
-        if parsed.path == "/api/symbol-sets":
+        if path == "/api/symbol-sets":
             self.send_json(200, {"ok": True, "sets": list_study_sets()})
             return
 
-        if parsed.path == "/api/symbol-fonts":
+        if path == "/api/symbol-fonts":
             fonts = [{"id": key, "label": value["label"]} for key, value in FONT_SOURCES.items()]
             self.send_json(200, {"ok": True, "fonts": fonts})
             return
@@ -388,7 +399,7 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
         super().do_GET()
 
     def route_post(self):
-        path = urlparse(self.path).path
+        path = self.target.path
         if path == "/api/crop-image":
             self.crop_image()
             return
@@ -413,7 +424,7 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
 
     def send_images(self):
         try:
-            query = parse_qs(urlparse(self.path).query)
+            query = parse_qs(self.target.query)
             raw_folder = query.get("dir", [""])[0]
             # A folder named in the address of the page can come from anybody's link,
             # so only the program's own study sets are accepted from there.
@@ -449,7 +460,7 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
 
     def send_hanzi(self):
         try:
-            query = parse_qs(urlparse(self.path).query)
+            query = parse_qs(self.target.query)
             character = query.get("character", [""])[0]
             self.send_json(200, {"ok": True, "hanzi": get_hanzi(character)})
         except Exception as error:
@@ -490,13 +501,11 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
             self.send_json(400, {"ok": False, "error": str(error)})
 
     def send_file(self):
-        query = parse_qs(urlparse(self.path).query)
+        query = parse_qs(self.target.query)
         try:
             folder = resolve_folder(query.get("dir", [""])[0])
             file_path = resolve_named_file(folder, query.get("name", [""])[0])
-            if file_path.suffix.lower() not in LIBRARY_EXTENSIONS:
-                raise ValueError("Only pictures and PDF files are served.")
-            handle = file_path.open("rb")
+            handle = open_library_file(file_path)
         except Exception as error:
             self.send_json(404, {"ok": False, "error": str(error)})
             return
@@ -566,7 +575,8 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def read_json(self, limit=JSON_LIMIT):
         if self.headers.get_content_type() != "application/json":

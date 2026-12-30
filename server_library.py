@@ -125,10 +125,34 @@ def resolve_named_file(folder, name):
 def resolve_selected_library_file(raw_path):
     chosen = Path(raw_path).expanduser()
     file_path = resolve_named_file(chosen.parent, chosen.name)
-    if file_path.suffix.lower() not in LIBRARY_EXTENSIONS:
+    if not real_library_file(file_path):
         raise ValueError("Selected file type is not supported.")
     refuse_unreadable_name(file_path)
     return file_path
+
+
+def real_library_file(path):
+    """Return the file that a name in a folder stands for; None if it is no picture or PDF.
+
+    A link must lead to one, not only be called like one. Whoever may write into a folder
+    can put a link there, and the server reads with the rights of its user, not with theirs.
+    """
+    if path.suffix.lower() not in LIBRARY_EXTENSIONS:
+        return None
+    if not path.is_symlink():
+        return path
+    real = Path(os.path.realpath(path))
+    return real if real.suffix.lower() in LIBRARY_EXTENSIONS else None
+
+
+def open_library_file(path):
+    """Open a picture or PDF for reading: what a page is sent, and what a crop keeps as the original."""
+    real = real_library_file(path)
+    if not real:
+        raise ValueError("Only pictures and PDF files are served.")
+    # A link that has taken the place of the file since then is not followed.
+    no_link = getattr(os, "O_NOFOLLOW", 0)
+    return open(real, "rb", opener=lambda name, flags: os.open(name, flags | no_link))
 
 
 def version_of(status):
@@ -240,7 +264,7 @@ def _read_folder_items(folder):
     # One for all: every entry lies in this folder.
     place = None
     for path in folder.iterdir():
-        if path.suffix.lower() not in LIBRARY_EXTENSIONS:
+        if not real_library_file(path):
             continue
         try:
             if path.is_file():
@@ -465,7 +489,7 @@ def _replace_with_crop(folder, archive_dir, image_path, cropped_mime, cropped_by
     original_touched = False
     try:
         write_like(new_picture, BytesIO(cropped_bytes), image_path)
-        with image_path.open("rb") as original:
+        with open_library_file(image_path) as original:
             write_like(original_copy, original, image_path)
 
         archived_path = move_to_free_name(original_copy, archive_dir, image_path.name)
