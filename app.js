@@ -259,7 +259,8 @@ const folderChoice = createFolderChoice({
   canReadPaths: () => state.fileSource === "local",
 });
 let sessionRestored = false;
-// The picture of the last session until it is on the pad again or the user has opened another one.
+// The picture of the last session until it is on the pad again, the user has opened another one or
+// its folder was read without it.
 let awaitedPicture = null;
 
 // What a record tells of a picture: its file, the page and the place on the pad, where the scale is
@@ -1998,7 +1999,7 @@ async function restorePicture(saved, choice) {
       item ||= findFile((await libraryApi.listImages(saved.folder, { signal: choice.signal })).items, saved);
     } catch (error) {
       if (!choice.isCurrent()) return;
-      if (!isServerAbsent(error)) awaitedPicture = null;
+      // A folder that cannot be read now says nothing of the file: the record stays for the next start.
       console.warn("The picture of the last session was not found.", error);
       return;
     }
