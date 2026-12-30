@@ -139,6 +139,19 @@ def kind_of(path):
     return "pdf" if ending in LIBRARY_EXTENSIONS else ""
 
 
+def real_place(path):
+    """Return where a path leads, every link followed to its end; None if that cannot be told.
+
+    Nothing may be there, or the links may go in a ring. Or the full way is longer than the system
+    takes in one piece: it still opens the file by the short path, link after link, so a way that
+    was followed only in part must never pass for the place of the file.
+    """
+    try:
+        return Path(os.path.realpath(path, strict=True))
+    except OSError:
+        return None
+
+
 def real_library_file(path):
     """Return the file that a name in a folder stands for; None if it is no picture or PDF.
 
@@ -151,8 +164,8 @@ def real_library_file(path):
         return None
     if not path.is_symlink():
         return path
-    real = Path(os.path.realpath(path))
-    return real if kind_of(real) == kind else None
+    real = real_place(path)
+    return real if real and kind_of(real) == kind else None
 
 
 def open_library_file(path):
@@ -274,10 +287,10 @@ def _read_folder_items(folder):
     # One for all: every entry lies in this folder.
     place = None
     for path in folder.iterdir():
-        if not real_library_file(path):
+        if not kind_of(path):
             continue
         try:
-            if path.is_file():
+            if real_library_file(path) and path.is_file():
                 place = place or folder_place(folder)
                 found.append((path, make_item(path, place)))
                 continue

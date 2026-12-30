@@ -1328,8 +1328,82 @@ class ServerTests(unittest.TestCase):
                         self.assertEqual(self.request(address)[::2], (200, content))
                         self.assertEqual(self.request(address, "HEAD")[0], 200)
 
+    @unittest.skipIf(sys.platform == "win32", "links need special rights there")
+    def test_a_link_whose_way_is_too_long_to_tell_stands_for_no_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, outside = (Path(directory).resolve() / name for name in ("pad", "outside"))
+            images = root / "images"
+            for folder in (images, root / ".hidden", outside):
+                folder.mkdir(parents=True)
+            (outside / "key").write_bytes(b"private")
+            (outside / "far.jpg").write_bytes(b"far picture")
+            (root / ".hidden" / "access").write_bytes(b"private")
+            (images / "own.png").write_bytes(b"picture")
+            # Each way is short enough for the system, both together are not.
+            for link, letter in ((images / "m", "a"), (images / "m" / "n", "b")):
+                way = "/".join([letter * 200] * 12)
+                (link.parent / way).mkdir(parents=True)
+                link.symlink_to(way)
+            links = {"deep.png": outside / "key", "deep.jpg": outside / "far.jpg", "deep.txt": root / ".hidden/access"}
+            for name, target in links.items():
+                (images / "m" / "n" / name).symlink_to(target)
+                (images / name).symlink_to(f"m/n/{name}")
+                self.assertEqual((images / name).read_bytes(), target.read_bytes())
+            before = names_in(images)
+
+            with patch("server.ROOT", root), program_at(root):
+                for name in links:
+                    for address in (f"/images/{name}", f"/images/m/n/{name}", f"/api/file?dir=images&name={name}"):
+                        for method in ("GET", "HEAD"):
+                            with self.subTest(address=address, method=method):
+                                self.assertEqual(self.request(address, method)[0], 404)
+                    crop = {"folder": "images", "name": name, "dataUrl": "data:image/png;base64,cG5n"}
+                    self.assertEqual(self.request("/api/crop-image", "POST", payload=crop)[0], 400)
+                    self.assertEqual(names_in(images), before)
+                listed = json.loads(self.request("/api/images")[2])["items"]
+                self.assertEqual([item["name"] for item in listed], ["own.png"])
+
+    @unittest.skipIf(sys.platform == "win32", "links need special rights there")
+    def test_a_missing_file_is_answered_by_the_names_it_is_asked_by(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / "images").mkdir()
+            for name in ("gone.txt", "ring.txt"):
+                (root / "images" / name).symlink_to("ring.txt" if name == "ring.txt" else "none.txt")
+            with patch("server.ROOT", root), patch.object(DrawingAppServer, "is_stale", return_value=True):
+                for path, explained in (
+                    ("/none.js", b"File not found"), ("/none.html", b"File not found"),
+                    ("/images/none.png", b"File not found"), ("/images/gone.txt", b"File not found"),
+                    ("/images/ring.txt", b"File not found"), ("/.git/none", b"Not Found"),
+                ):
+                    with self.subTest(path=path):
+                        status, _, body = self.request(path)
+                        self.assertEqual((status, explained in body), (404, True))
+
+    @unittest.skipIf(sys.platform == "win32", "links need special rights there")
+    def test_a_link_that_is_gone_when_it_is_followed_makes_the_names_be_read_again(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory).resolve()
+            (folder / "kept.gif").write_bytes(b"gif")
+            (folder / "a.gif").symlink_to("kept.gif")
+            follow = os.path.realpath
+
+            def follow_late(path, **options):
+                if Path(path) == folder / "a.gif" and os.path.lexists(path):
+                    # What a crop does with a picture that becomes a PNG.
+                    (folder / "a.png").write_bytes(b"png")
+                    os.unlink(path)
+                return follow(path, **options)
+
+            with patch("os.path.realpath", side_effect=follow_late):
+                names = [item["name"] for item in list_library_items(folder)]
+            self.assertEqual(names, ["a.png", "kept.gif"])
+
     def test_an_address_that_no_file_can_have_is_not_found(self):
-        for path in ("/%00", "/app.js%00", "/images/%00.png", "/modules%00/", "/learn%00"):
+        for path in (
+            "/%00", "/app.js%00", "/images/%00.png", "/modules%00/", "/learn%00",
+            "/%ed%a0%80", "/images/%ed%a0%80.png", "/%ed%a0%80/", "/learn%ed%a0%80",
+        ):
             for method in ("GET", "HEAD"):
                 with (
                     self.subTest(path=path, method=method),

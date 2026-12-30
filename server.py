@@ -30,6 +30,7 @@ from server_library import (
     make_item,
     open_library_file,
     real_library_file,
+    real_place,
     refuse_unreadable_name,
     resolve_folder,
     resolve_named_file,
@@ -186,19 +187,29 @@ def own_hosts(port):
     return hosts | names if port == 80 else hosts
 
 
+def can_name_a_file(path):
+    """Whether the system takes the text as a path at all: only then can it be asked about it."""
+    try:
+        return b"\0" not in os.fsencode(path)
+    except UnicodeEncodeError:
+        # Half of a surrogate pair, which an address can carry.
+        return False
+
+
 def is_hidden(typed_path, real_path, root, real_root):
     """Whether an address of the program leads to a file or folder whose name begins with a dot.
 
     The typed names alone do not tell: Windows also calls ".deploy" "DEPLOY~1", and a link may
     lead into a hidden folder. A real place outside the program is where the user put a folder
-    of theirs, and is not judged by its names.
+    of theirs, and is not judged by its names. Without a real place (None) the typed names are
+    all there is to judge.
     """
     try:
         typed = typed_path.relative_to(root).parts
     except ValueError:
         return True
     try:
-        real = real_path.relative_to(real_root).parts
+        real = real_path.relative_to(real_root).parts if real_path else ()
     except ValueError:
         real = ()
     return any(name.startswith(".") for name in (*typed, *real))
@@ -295,8 +306,7 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
     def send_head(self):
         relative = self.target.path
         path = Path(self.translate_path(relative))
-        if "\0" in str(path):
-            # No file can have such a name, and the system takes no question about it.
+        if not can_name_a_file(path):
             self.send_error(404)
             return None
         if path.is_dir() and relative != "/":
@@ -304,9 +314,11 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
             return None
         if path.is_dir():
             path = path / "index.html"
-        real_path, real_root = (Path(os.path.realpath(item)) for item in (path, ROOT))
-        if is_hidden(path, real_path, ROOT, real_root):
-            # .git, .deploy and the like are not part of the site.
+        real_path = real_place(path)
+        has_untold_place = real_path is None and path.is_file()
+        if has_untold_place or is_hidden(path, real_path, ROOT, real_place(ROOT)):
+            # .git, .deploy and the like are not part of the site, and a file that opens although
+            # nobody can tell where it lies may be one of them.
             self.send_error(404)
             return None
         if kind_of(path) and not real_library_file(path):
