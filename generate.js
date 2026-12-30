@@ -21,6 +21,7 @@ const openFolderButton = document.querySelector("#openFolderButton");
 const openDrawLink = document.querySelector("#openDrawLink");
 const openLearnLink = document.querySelector("#openLearnLink");
 
+let shownPhoto = null;
 let previewUrl = "";
 let paddleOcr = null;
 let generatedFolder = "";
@@ -87,17 +88,25 @@ function updateSummary() {
   recognizedSummary.textContent = `${characters.length} уникальных китайских символов: ${characters.join(" ")}`;
 }
 
-photoInput.addEventListener("change", () => {
-  const file = photoInput.files?.[0];
-  if (!file) return;
+// Makes the preview agree with the field, which alone knows the chosen photo.
+function showChosenPhoto() {
+  const file = photoInput.files[0] ?? null;
+  if (file === shownPhoto) return;
   if (previewUrl) URL.revokeObjectURL(previewUrl);
-  previewUrl = URL.createObjectURL(file);
-  photoPreview.src = previewUrl;
-  photoPreview.hidden = false;
-  photoPlaceholder.hidden = true;
+  shownPhoto = file;
+  previewUrl = file ? URL.createObjectURL(file) : "";
+  if (file) photoPreview.src = previewUrl;
+  else photoPreview.removeAttribute("src");
+  photoPreview.hidden = !file;
+  photoPlaceholder.hidden = Boolean(file);
+  if (!file) return;
   recognizeMessage.clear();
   setStatus("Фото выбрано");
-});
+}
+
+photoInput.addEventListener("change", showChosenPhoto);
+// A browser may put the photo back into the field without a change event when the page is reloaded.
+window.addEventListener("pageshow", showChosenPhoto);
 
 recognizedText.addEventListener("input", updateSummary);
 
