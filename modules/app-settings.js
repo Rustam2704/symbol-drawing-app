@@ -31,12 +31,17 @@ export const THEME_COLORS = Object.freeze({
 
 const PERSONAL_THEME_KEYS = ["paper", "panel", "ink", "line", "accent", "accentStrong", "danger"];
 
+function normalizePersonalColor(value) {
+  const color = String(value || "").toLowerCase();
+  return /^#[0-9a-f]{6}$/.test(color) ? color : null;
+}
+
 function normalizePersonalPalette(value) {
   if (!value || typeof value !== "object") return null;
   const palette = {};
   for (const key of PERSONAL_THEME_KEYS) {
-    const color = String(value[key] || "").toLowerCase();
-    if (!/^#[0-9a-f]{6}$/.test(color)) return null;
+    const color = normalizePersonalColor(value[key]);
+    if (!color) return null;
     palette[key] = color;
   }
   return palette;
@@ -66,12 +71,30 @@ export function createSettingsStore(storage = findBrowserStorage()) {
     }
   }
 
+  // Says whether the value was stored.
   function write(key, value) {
+    if (!storage) return false;
     try {
-      storage?.setItem(key, String(value));
+      storage.setItem(key, String(value));
+      return true;
     } catch {
       // Preferences are optional; application behavior must not depend on storage access.
+      return false;
     }
+  }
+
+  function readPersonalTheme() {
+    try {
+      return normalizePersonalTheme(JSON.parse(read("symbolPracticePersonalTheme") || "null"));
+    } catch {
+      return null;
+    }
+  }
+
+  function writePersonalTheme(baseTheme, palette) {
+    const normalized = normalizePersonalTheme({ baseTheme, palette });
+    if (!normalized) return false;
+    return write("symbolPracticePersonalTheme", JSON.stringify(normalized));
   }
 
   return {
@@ -88,17 +111,16 @@ export function createSettingsStore(storage = findBrowserStorage()) {
     writeTheme(theme) {
       write("symbolPracticeTheme", theme === "personal" || Object.hasOwn(THEME_COLORS, theme) ? theme : "dark");
     },
-    readPersonalTheme() {
-      try {
-        return normalizePersonalTheme(JSON.parse(read("symbolPracticePersonalTheme") || "null"));
-      } catch {
-        return null;
-      }
-    },
-    writePersonalTheme(baseTheme, palette) {
-      const normalized = normalizePersonalTheme({ baseTheme, palette });
-      if (!normalized) return;
-      write("symbolPracticePersonalTheme", JSON.stringify(normalized));
+    readPersonalTheme,
+    writePersonalTheme,
+    // Takes a colour that was picked for the personal theme and says whether the theme was written.
+    // `from` is the colour the choice began with: a choice that ends with it changes nothing.
+    // `start` is the { baseTheme, palette } the theme begins with if there is none yet.
+    changePersonalThemeColor(key, { from, to, start }) {
+      if (normalizePersonalColor(to) === normalizePersonalColor(from)) return false;
+      // Another tab may have changed the stored theme since this one read it.
+      const { baseTheme, palette } = readPersonalTheme() || start;
+      return writePersonalTheme(baseTheme, { ...palette, [key]: to });
     },
   };
 }

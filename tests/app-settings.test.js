@@ -62,3 +62,68 @@ test("personal theme is kept only when every colour is usable", () => {
   settings.writePersonalTheme("unknown", PALETTE);
   assert.deepEqual(settings.readPersonalTheme(), { baseTheme: "violet", palette: PALETTE });
 });
+
+const PERSONAL_THEME = "symbolPracticePersonalTheme";
+const START = { baseTheme: "violet", palette: PALETTE };
+
+test("a choice that ends with its first colour starts no personal theme", () => {
+  const storage = memoryStorage();
+  const settings = createSettingsStore(storage);
+  const change = { from: PALETTE.ink, to: PALETTE.ink, start: START };
+  assert.equal(settings.changePersonalThemeColor("ink", change), false);
+  assert.equal(storage.getItem(PERSONAL_THEME), null);
+});
+
+test("a choice that ends with its first colour leaves the stored personal theme as it is", () => {
+  const storage = memoryStorage();
+  // Not the text the store itself would write, so a needless write shows.
+  const stored = JSON.stringify({ palette: { ...PALETTE, ink: "#ABCDEF" }, baseTheme: "sunset" }, null, 1);
+  storage.setItem(PERSONAL_THEME, stored);
+  const settings = createSettingsStore(storage);
+  const change = { from: "#abcdef", to: "#abcdef", start: START };
+  assert.equal(settings.changePersonalThemeColor("ink", change), false);
+  assert.equal(storage.getItem(PERSONAL_THEME), stored);
+});
+
+test("colours that differ only in letter case are the same choice", () => {
+  const storage = memoryStorage();
+  const settings = createSettingsStore(storage);
+  const change = { from: "#B8F4F2", to: "#b8f4f2", start: START };
+  assert.equal(settings.changePersonalThemeColor("ink", change), false);
+  assert.equal(storage.getItem(PERSONAL_THEME), null);
+});
+
+test("the first changed colour starts the personal theme from the theme that is on", () => {
+  const settings = createSettingsStore(memoryStorage());
+  const change = { from: PALETTE.ink, to: "#ABCDEF", start: START };
+  assert.equal(settings.changePersonalThemeColor("ink", change), true);
+  assert.deepEqual(settings.readPersonalTheme(), {
+    baseTheme: "violet",
+    palette: { ...PALETTE, ink: "#abcdef" },
+  });
+});
+
+test("a changed colour continues the stored personal theme", () => {
+  const settings = createSettingsStore(memoryStorage());
+  const palette = { ...PALETTE, paper: "#123456" };
+  settings.writePersonalTheme("sunset", palette);
+  const change = { from: PALETTE.ink, to: "#abcdef", start: START };
+  assert.equal(settings.changePersonalThemeColor("ink", change), true);
+  assert.deepEqual(settings.readPersonalTheme(), {
+    baseTheme: "sunset",
+    palette: { ...palette, ink: "#abcdef" },
+  });
+});
+
+test("a changed colour that could not be stored is not reported as written", () => {
+  const full = {
+    getItem: () => null,
+    setItem() {
+      throw new Error("full");
+    },
+  };
+  const change = { from: PALETTE.ink, to: "#abcdef", start: START };
+  for (const settings of [createSettingsStore(full), createSettingsStore(null)]) {
+    assert.equal(settings.changePersonalThemeColor("ink", change), false);
+  }
+});

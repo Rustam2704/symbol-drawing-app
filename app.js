@@ -169,7 +169,7 @@ const audioEffects = createAudioEffects({ schedulePrepare: scheduleIdleWork });
 const settings = createSettingsStore();
 
 const RANGE_POSITION_MAX = 1000;
-const colorPickerState = { hue: 0, saturation: 0, value: 0, pendingColor: "#1f1d1a", target: { kind: "pen" } };
+const colorPickerState = { hue: 0, saturation: 0, value: 0, firstColor: "#1f1d1a", pendingColor: "#1f1d1a", target: { kind: "pen" } };
 const UI_THEME_PALETTES = Object.freeze({
   current: { paper: "#fbfaf7", panel: "#ffffff", ink: "#202124", line: "#d8d2c8", accent: "#237c6b", accentStrong: "#155e50", danger: "#b3342d" },
   dark: { paper: "#070707", panel: "#1a1a1a", ink: "#808080", line: "#4d4d4d", accent: "#4d4d4d", accentStrong: "#808080", danger: "#1a1a1a" },
@@ -764,18 +764,18 @@ function openColorPicker(color, target) {
   colorPickerPanel.hidden = false;
   colorPickerButton.setAttribute("aria-expanded", "true");
   updateColorPickerVisuals();
+  // Read back from the palette, as every later colour of this choice is.
+  colorPickerState.firstColor = colorPickerState.pendingColor;
   updatePersonalThemeButtons();
 }
 
-function applyPickedColor({ target, pendingColor }) {
+function applyPickedColor({ target, firstColor, pendingColor }) {
   if (target.kind === "pen") {
     setPenColor(pendingColor);
     return;
   }
-  // Another tab may have changed the stored theme since this one read it.
-  const { baseTheme, palette } = settings.readPersonalTheme() || target;
-  settings.writePersonalTheme(baseTheme, { ...palette, [target.key]: pendingColor });
-  setTheme("personal");
+  const change = { from: firstColor, to: pendingColor, start: target };
+  if (settings.changePersonalThemeColor(target.key, change)) setTheme("personal");
 }
 
 function closeColorPicker({ apply = true } = {}) {
