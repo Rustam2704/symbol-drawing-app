@@ -342,6 +342,21 @@ test("a browser that only reads folders lists the top level and refuses a crop",
   await assert.rejects(browserFiles.saveCrop(items[0], "cropped"), { message: READ_ONLY_MESSAGE });
 });
 
+test("Crop is off for a file that came alone because of that, if the folder list would give it", async () => {
+  const cameAlone = "This file was opened without its folder, so Crop is off. Open it from the folder list to crop it.";
+  const file = new File(["png"], "symbol.png");
+  const writing = createHarness([]).browserFiles;
+  const reading = selectFiles(["practice/symbol.png"]);
+  await reading.chooseFolder();
+  const { items: [listed] } = await reading.scan();
+
+  assert.equal(reading.whyReadOnly(reading.makeSingleItem(file), { hasServer: true }), cameAlone);
+  assert.equal(writing.whyReadOnly(writing.makeSingleItem(file), { hasServer: false }), cameAlone);
+  assert.equal(reading.whyReadOnly(reading.makeSingleItem(file), { hasServer: false }), READ_ONLY_MESSAGE);
+  assert.equal(reading.whyReadOnly(listed, { hasServer: false }), READ_ONLY_MESSAGE);
+  assert.equal(reading.whyReadOnly(listed, { hasServer: true }), READ_ONLY_MESSAGE);
+});
+
 test("a foreign manifest does not turn a folder into a set", async () => {
   const paths = ["../x", "..", "/abs", "a/b", "a\\b", ".", "", "C:", ".. "];
   const foreign = [

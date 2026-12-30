@@ -9,6 +9,8 @@ const CROP_LOCK = "symbol-practice-pad:crop";
 
 export const READ_ONLY_MESSAGE =
   "This browser opens folders for reading only, so Crop is off. Chrome and Edge can also edit the files.";
+const NO_FOLDER_MESSAGE =
+  "This file was opened without its folder, so Crop is off. Open it from the folder list to crop it.";
 
 export function isSupportedFile(file) {
   return ALLOWED_FILE_PATTERN.test(file.name);
@@ -60,7 +62,8 @@ export function createBrowserFiles({
   // another one by the time the item is used.
   // `urls` are the addresses of the list the item is in, released with that list. An item in no
   // list gets no address: nothing would release it.
-  function makeItem(file, { handle = null, directory = null, folder = "", urls = null } = {}) {
+  // `cameAlone`: the file was handed over by itself, without a choice of a folder or of files.
+  function makeItem(file, { handle = null, directory = null, folder = "", urls = null, cameAlone = false } = {}) {
     const url = urls ? urlApi.createObjectURL(file) : "";
     urls?.push(url);
     return {
@@ -74,8 +77,13 @@ export function createBrowserFiles({
       file,
       handle,
       directory,
+      cameAlone,
       source: "browser",
     };
+  }
+
+  function canOpenForWriting() {
+    return "showDirectoryPicker" in windowRef;
   }
 
   function chooseWithInput({ folder }) {
@@ -253,8 +261,14 @@ export function createBrowserFiles({
       return Boolean(item?.handle && item?.directory);
     },
 
+    // For an item that cannot be written. The folder list is a way out only where its files can
+    // be written: by the program's server or by this browser.
+    whyReadOnly(item, { hasServer }) {
+      return item.cameAlone && (hasServer || canOpenForWriting()) ? NO_FOLDER_MESSAGE : READ_ONLY_MESSAGE;
+    },
+
     async chooseFolder() {
-      if ("showDirectoryPicker" in windowRef) {
+      if (canOpenForWriting()) {
         directoryHandle = await windowRef.showDirectoryPicker({ mode: "readwrite" });
         selectedFiles = [];
         return true;
@@ -294,7 +308,7 @@ export function createBrowserFiles({
     },
 
     makeSingleItem(file) {
-      return makeItem(file);
+      return makeItem(file, { cameAlone: true });
     },
 
     async getFile(item) {

@@ -907,7 +907,9 @@ function updateCropButtons() {
   // The file of a picture that waits for its replacement is not there any more.
   fileCropButton.disabled = !state.backgroundImage || !canCropSourceItem(item) || isReadOnly
     || Boolean(state.replacement);
-  fileCropButton.title = state.backgroundImage && canCropSourceItem(item) && isReadOnly ? READ_ONLY_MESSAGE : "";
+  fileCropButton.title = state.backgroundImage && canCropSourceItem(item) && isReadOnly
+    ? browserFiles.whyReadOnly(item, { hasServer: state.fileSource === "local" })
+    : "";
 }
 
 function getFolderPathTextWidth(text) {
