@@ -44,10 +44,11 @@ async function fetchWhole(path, options) {
 }
 
 // Two releases stay stored: this one and the one that was active until now, whose pages may still
-// run. A page that is two releases behind loses its store, and the site has only the newest release:
-// what such a page still asks for can come only from the browser's own cache, which may keep the files
-// of a release for a year. That is enough: a file is missing only if the site was published twice
-// while one page stayed open and the browser has dropped the file, and opening the page again helps.
+// run. A page of any other release has no store: one that is two releases behind, or one that was
+// opened for the first time while the next release was being published. The site has only the
+// newest release, so what such a page still asks for can come only from the browser's own cache,
+// which may keep the files of a release for a year. A file that is not there either is missing
+// until the page is opened again.
 // The release is written down before anything is removed: a worker that is stopped in between
 // leaves too much behind, never too little.
 async function takeOver() {
