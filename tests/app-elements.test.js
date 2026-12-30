@@ -42,6 +42,11 @@ test("index.html holds every element the application asks for", () => {
   assert.equal(elements.personalThemeButtons.length, 7);
 });
 
+test("the links to the pages of the program's server are not shown before the application knows that server", () => {
+  const { pageNav } = queryAppElements(documentFromMarkup(markup));
+  assert.ok("hidden" in pageNav.attributes);
+});
+
 test("application DOM contract fails fast for missing markup", () => {
   assert.throws(
     () => queryAppElements(documentFromMarkup(markup.replace('id="practiceCanvas"', ""))),
