@@ -292,11 +292,13 @@ function fileInput(picked) {
 
 // A browser without direct access to folders hands over a list of files.
 function selectFiles(paths, manifest = setManifest("yozai"), manifestSize = 3) {
+  const content = new Blob([manifest]);
   const selected = paths.map((path) => ({
     name: path.split("/").at(-1),
     webkitRelativePath: path,
     size: path.endsWith("/manifest.json") ? manifestSize : 3,
-    text: async () => manifest,
+    text: () => content.text(),
+    arrayBuffer: () => content.arrayBuffer(),
   }));
   return createHarness([], {
     windowRef: {},
@@ -338,6 +340,43 @@ test("a foreign manifest does not turn a folder into a set", async () => {
     const listed = selectFiles(["project/manifest.json", "project/icon.png", "project/node_modules/logo.png"], manifest);
     await listed.chooseFolder();
     assert.deepEqual((await listed.scan()).items.map((item) => item.name), ["icon.png"]);
+  }
+});
+
+test("only valid UTF-8 with JSON of the standard makes a set, a byte order mark is allowed", async () => {
+  const written = Buffer.from(setManifest("yozai"));
+  const withNote = (value) => Buffer.concat([Buffer.from('{"note": ['), value, Buffer.from("], "), written.subarray(1)]);
+  const inSet = ["Lesson/yozai/001.png"];
+  const inFolder = ["Lesson/root.png"];
+  for (const [title, manifest, expected] of [
+    ["a number", withNote(Buffer.from("1")), inSet],
+    ["a byte order mark", Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), written]), inSet],
+    ["NaN", withNote(Buffer.from("NaN")), inFolder],
+    ["Infinity", withNote(Buffer.from("Infinity")), inFolder],
+    ["-Infinity", withNote(Buffer.from("-Infinity")), inFolder],
+    ["a byte that is no UTF-8", withNote(Buffer.from([0x22, 0xff, 0x22])), inFolder],
+    ["NaN as a text", withNote(Buffer.from('"NaN"')), inSet],
+    ["nan", withNote(Buffer.from("nan")), inFolder],
+    ["a number beyond all numbers", withNote(Buffer.from("1e999")), inSet],
+    ["half a pair as an escape", withNote(Buffer.from('"\\ud800"')), inSet],
+    ["an overlong form", withNote(Buffer.from([0x22, 0xc0, 0x80, 0x22])), inFolder],
+    ["half a pair as bytes", withNote(Buffer.from([0x22, 0xed, 0xa0, 0x80, 0x22])), inFolder],
+    ["two byte order marks", Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf]), written]), inFolder],
+    ["UTF-16", Buffer.from(`\ufeff${written}`, "utf16le"), inFolder],
+    ["a sign cut off at the end", Buffer.concat([written, Buffer.from([0xe4, 0xba])]), inFolder],
+    ["an empty file", Buffer.from(""), inFolder],
+    ["a line break in a font's name", Buffer.from(setManifest("yozai", "a\n")), inSet],
+    ["a font's name of dots and spaces", Buffer.from(setManifest("yozai", ". .")), inFolder],
+  ]) {
+    const folder = memoryDirectory("Lesson", { "root.png": "root", "manifest.json": manifest });
+    (await folder.getDirectoryHandle("yozai", { create: true })).put("001.png", "yozai");
+    const { browserFiles } = createHarness([folder]);
+    const listed = selectFiles(["Lesson/root.png", "Lesson/manifest.json", "Lesson/yozai/001.png"], manifest);
+    for (const [way, files] of [["folder", browserFiles], ["list of files", listed]]) {
+      await files.chooseFolder();
+      const { items } = await files.scan();
+      assert.deepEqual(items.map((item) => `${item.folder}/${item.name}`), expected, `${title}, ${way}`);
+    }
   }
 });
 

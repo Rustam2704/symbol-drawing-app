@@ -347,6 +347,28 @@ class StudySetTests(unittest.TestCase):
         path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
         self.assertEqual(symbol_library.read_study_set(folder), manifest)
 
+    def test_only_json_of_the_standard_makes_a_set(self):
+        folder, _ = self.generate("你")
+        path = folder / "manifest.json"
+        written = path.read_bytes()
+        for value, is_set in (
+            (b"1", True), (b"NaN", False), (b"Infinity", False), (b"-Infinity", False), (b'"\xff"', False),
+            (b'"NaN"', True), (b"nan", False), (b"1e999", True), (b'"\\ud800"', True),
+            (b'"\xc0\x80"', False), (b'"\xed\xa0\x80"', False),
+        ):
+            with self.subTest(value=value):
+                path.write_bytes(written.replace(b"{", b'{"note": [' + value + b"], ", 1))
+                self.assertEqual(symbol_library.read_study_set(folder) is not None, is_set)
+        empty = b'{"characters": [], "files": {}}'
+        for content, is_set in (
+            (b"\xef\xbb\xbf" * 2 + empty, False), (empty.decode().encode("utf-16"), False),
+            (empty + b"\xe4\xba", False), (b"", False),
+            (b'{"characters": [], "files": {"a\\n": []}}', True), (b'{"characters": [], "files": {". .": []}}', False),
+        ):
+            with self.subTest(content=content):
+                path.write_bytes(content)
+                self.assertEqual(symbol_library.read_study_set(folder) is not None, is_set)
+
     def test_a_file_that_is_no_svg_counts_as_missing(self):
         (self.pictures / f"{ord('好')}-still.svg").write_bytes(b"<html><body>404</body></html>")
         _, manifest = self.generate("你好")
@@ -377,6 +399,56 @@ class StudySetTests(unittest.TestCase):
         picture = folder / "makemeahanzi" / manifest["files"]["makemeahanzi"][0]["name"]
         picture.rename(picture.with_suffix(".png"))
         self.assertEqual(symbol_library.describe_study_set(folder)["characters"], ["你"])
+
+    def test_a_deleted_picture_takes_only_its_character_from_the_set(self):
+        (self.pictures / f"{ord('好')}-still.svg").write_bytes(b"<svg/>")
+        folder, manifest = self.generate("你好")
+        (folder / "makemeahanzi" / manifest["files"]["makemeahanzi"][1]["name"]).unlink()
+        self.assertEqual([entry["characters"] for entry in symbol_library.list_study_sets()], [["你"]])
+
+    @unittest.skipIf(getattr(os, "geteuid", lambda: 0)() == 0, "no folder is closed to this user")
+    def test_a_set_with_a_closed_font_folder_is_left_out_and_not_shown_as_empty(self):
+        self.generate("你", "Open")
+        folder, manifest = self.generate("你", "Closed")
+        # A second font with the same pictures.
+        shutil.copytree(folder / "makemeahanzi", folder / "second")
+        manifest["files"]["second"] = manifest["files"]["makemeahanzi"]
+        (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        for fonts in (["makemeahanzi", "second"], ["makemeahanzi"], ["second"]):
+            closed = [folder / font for font in fonts]
+            for path in closed:
+                self.addCleanup(path.chmod, 0o700)
+                path.chmod(0)
+            with self.subTest(closed=fonts):
+                reason = f"No permission to look into the folder {closed[0]}"
+                with self.assertRaisesRegex(ValueError, re.escape(reason)):
+                    symbol_library.describe_study_set(folder)
+                with patch("symbol_library.say") as say:
+                    listed = [entry["name"] for entry in symbol_library.list_study_sets()]
+                self.assertEqual(listed, ["Open"])
+                self.assertIn(reason, say.call_args.args[0])
+            for path in closed:
+                path.chmod(0o700)
+        self.assertEqual(symbol_library.describe_study_set(folder)["characters"], ["你"])
+
+    @unittest.skipIf(getattr(os, "geteuid", lambda: 0)() == 0, "no folder is closed to this user")
+    def test_a_font_folder_is_closed_when_its_entries_cannot_be_reached(self):
+        folder, _ = self.generate("你")
+        font = folder / "makemeahanzi"
+        self.addCleanup(font.chmod, 0o700)
+        font.chmod(0o400)  # the names can be listed, the entries not reached
+        with self.assertRaisesRegex(ValueError, "No permission"):
+            symbol_library.describe_study_set(folder)
+        font.chmod(0o100)  # the other way round
+        self.assertEqual(symbol_library.describe_study_set(folder)["characters"], ["你"])
+
+    def test_a_picture_name_that_leads_nowhere_does_not_stop_the_list(self):
+        folder, manifest = self.generate("你")
+        for name, listed in (("a\0.svg", [[]]), ("a" * 300, [[]]), ("..", [[]]), ("/", [])):
+            manifest["files"]["makemeahanzi"][0]["name"] = name
+            (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            with self.subTest(name=name), patch("symbol_library.say"):
+                self.assertEqual([entry["characters"] for entry in symbol_library.list_study_sets()], listed)
 
     def test_name_that_begins_with_a_dot_does_not_make_a_hidden_set(self):
         folder, _ = self.generate("你", ".building-notes")

@@ -30,7 +30,9 @@ async function setFontFolders(getManifest) {
   try {
     const file = await getManifest();
     if (file.size > MANIFEST_LIMIT) return null;
-    manifest = JSON.parse(await file.text());
+    // Not file.text(): that puts a replacement sign for bytes that are no UTF-8.
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+    manifest = JSON.parse(text);
   } catch {
     return null;
   }

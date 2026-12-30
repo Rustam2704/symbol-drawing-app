@@ -630,23 +630,23 @@ def _build_study_set(building, base, manifest):
 
 
 def _symbol_picture_exists(folder, name):
+    """Whether the set has this picture; ValueError when its folder cannot be entered to look."""
     path = folder / name
-    # A crop turns an SVG symbol into a PNG of the same name. In a folder that cannot be read
-    # nothing exists; the methods of Path raise an error there before Python 3.14.
-    return bool(name) and (os.path.isfile(path) or os.path.isfile(path.with_suffix(".png")))
+    # A crop turns an SVG symbol into a PNG of the same name.
+    return bool(name) and (examine_entry(path) == FILE or examine_entry(path.with_suffix(".png")) == FILE)
 
 
 def read_study_set(folder):
     """Return the manifest of a study set made by this program, or None for any other folder.
 
-    The rule: folder/manifest.json is an ordinary file of at most MANIFEST_LIMIT bytes with
-    readable UTF-8 JSON (a byte order mark is allowed), its top value is an object,
-    "characters" is a list of texts, "fonts" (which may be absent) is a list of texts, and
-    "files" is an object (font key -> list) whose every value is a list of objects with the
-    texts "character" and "name", and whose every key is the plain name of one folder: more
-    than dots and spaces, without "/", "\\", ":" and NUL. The mere presence of a manifest.json
-    says nothing. Nothing else of a manifest is used anywhere. web/browser-files.js follows the
-    same rule.
+    The rule: folder/manifest.json is an ordinary file of at most MANIFEST_LIMIT bytes, all of
+    them valid UTF-8 (a byte order mark is allowed), with JSON as the standard has it: no NaN,
+    no Infinity. Its top value is an object, "characters" is a list of texts, "fonts" (which may
+    be absent) is a list of texts, and "files" is an object (font key -> list) whose every value
+    is a list of objects with the texts "character" and "name", and whose every key is the plain
+    name of one folder: more than dots and spaces, without "/", "\\", ":" and NUL. The mere
+    presence of a manifest.json says nothing. Nothing else of a manifest is used anywhere.
+    web/browser-files.js follows the same rule.
 
     ValueError for a folder that cannot be entered: whether it is a set cannot be known.
     """
@@ -659,7 +659,7 @@ def read_study_set(folder):
             written = file.read(MANIFEST_LIMIT + 1)
         if len(written) > MANIFEST_LIMIT:
             return None
-        manifest = json.loads(written.decode("utf-8-sig"))
+        manifest = json.loads(written.decode("utf-8-sig"), parse_constant=_refuse_constant)
     except (OSError, ValueError, RecursionError, MemoryError):
         return None
     if not isinstance(manifest, dict):
@@ -672,6 +672,10 @@ def read_study_set(folder):
     ):
         return None
     return manifest
+
+
+def _refuse_constant(name):
+    raise ValueError(f"{name} is no JSON")
 
 
 def _are_texts(value):
@@ -743,9 +747,8 @@ def describe_study_set(folder):
         "characters": [character for character in manifest["characters"] if character in pictured],
         "fonts": list(manifest.get("fonts", [])),
     }
-    # A name that is not valid text, or a NaN, which Python reads and writes but JSON does not
-    # know, could not be sent and would take the whole answer with it.
-    json.dumps(description, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    # A name that is not valid text could not be sent and would take the whole answer with it.
+    json.dumps(description, ensure_ascii=False).encode("utf-8")
     return description
 
 
