@@ -126,7 +126,7 @@ function createHarness(directories, { croppedType = "image/png", ...options } = 
     fetchImpl: async (text) => ({ blob: async () => new Blob([text], { type: croppedType }) }),
     ...options,
   });
-  return { browserFiles, revoked };
+  return { browserFiles, created, revoked };
 }
 
 async function openFolder(directory, options) {
@@ -152,6 +152,26 @@ test("browser file scans filter entries and release object URLs", async () => {
   assert.deepEqual(revoked, ["blob:1"]);
   assert.equal(browserFiles.isActive(), true);
   assert.equal(browserFiles.canRescan(), true);
+});
+
+test("a file that is in no list gets no address, and the lists keep and release their own", async () => {
+  const directory = memoryDirectory("practice", { "symbol.png": "png" });
+  const { browserFiles, created, revoked } = createHarness([directory]);
+  const dropped = ["first.png", "second.svg", "third.pdf"].map((name) => new File([name], name));
+  for (const file of dropped) {
+    const item = browserFiles.makeSingleItem(file);
+    assert.equal(item.url, "");
+    assert.equal(await browserFiles.getFile(item), file);
+  }
+  assert.deepEqual([created, revoked], [[], []]);
+
+  await browserFiles.chooseFolder();
+  const { items } = await browserFiles.scan();
+  assert.equal(items[0].url, "blob:1");
+  browserFiles.makeSingleItem(dropped[0]);
+  assert.deepEqual([created, revoked], [["blob:1"], []]);
+  await browserFiles.scan();
+  assert.deepEqual([created, revoked], [["blob:1", "blob:2"], ["blob:1"]]);
 });
 
 test("a generated set shows the pictures of all its fonts and crops each in its own folder", async () => {

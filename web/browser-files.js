@@ -58,9 +58,11 @@ export function createBrowserFiles({
 
   // Every item knows the folder it was read from: the folder shown on the screen may be
   // another one by the time the item is used.
-  function makeItem(file, { handle = null, directory = null, folder = "", urls = objectUrls } = {}) {
-    const url = urlApi.createObjectURL(file);
-    urls.push(url);
+  // `urls` are the addresses of the list the item is in, released with that list. An item in no
+  // list gets no address: nothing would release it.
+  function makeItem(file, { handle = null, directory = null, folder = "", urls = null } = {}) {
+    const url = urls ? urlApi.createObjectURL(file) : "";
+    urls?.push(url);
     return {
       name: file.name,
       folder,
@@ -230,7 +232,7 @@ export function createBrowserFiles({
       throw error;
     }
     return {
-      item: makeItem(await output.getFile(), { handle: output, directory, folder: item.folder }),
+      item: makeItem(await output.getFile(), { handle: output, directory, folder: item.folder, urls: objectUrls }),
       archivedFolder: ARCHIVE_FOLDER,
       archivedName: archived.name,
       leftover,
