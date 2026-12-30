@@ -8,7 +8,9 @@ import { createRequestGate } from "./request-gate.js";
 // what the user has typed or a link has named. The user is shown `path`, where the folder lies today.
 export function createFolderChoice({ rememberedFolder = "", canReadPaths = () => true } = {}) {
   const gate = createRequestGate();
-  let lastRead = { folder: "", path: "", fromLink: false };
+  // `standsIn`: nobody has chosen this folder, it is read because the remembered one cannot be.
+  // Until a folder has been read, that is true of the one the server begins with, too.
+  let lastRead = { folder: "", path: "", fromLink: false, standsIn: Boolean(rememberedFolder) };
   let hasRead = false;
   let wanted = lastRead;
   let remembered = rememberedFolder;
@@ -34,7 +36,8 @@ export function createFolderChoice({ rememberedFolder = "", canReadPaths = () =>
     },
 
     // The folder to begin with next time: the last one that has been read, also when a link named
-    // it. A mistyped path or a link that does not open does not take the place of the one kept so far.
+    // it. A mistyped path or a link that does not open does not take the place of the one kept so far,
+    // nor does a folder that only stands in for it.
     get remembered() {
       return remembered;
     },
@@ -43,8 +46,8 @@ export function createFolderChoice({ rememberedFolder = "", canReadPaths = () =>
     // Answers null for a choice by path where nobody can read it: the wanted folder stays.
     begin(choice = null) {
       if (choice && !canReadPaths()) return null;
-      const { folder, path = folder, fromLink = false } = choice || wanted;
-      wanted = { folder, path, fromLink };
+      const { folder, path = folder, fromLink = false, standsIn = false } = choice || wanted;
+      wanted = { folder, path, fromLink, standsIn };
       const request = gate.begin();
       return {
         folder,
@@ -56,10 +59,10 @@ export function createFolderChoice({ rememberedFolder = "", canReadPaths = () =>
         // shown, but the server could not find the folder by it.
         succeed(readFolder, { isPath = true, path = readFolder } = {}) {
           if (!request.isCurrent()) return;
-          lastRead = { folder: readFolder, path, fromLink: false };
+          lastRead = { folder: readFolder, path, fromLink: false, standsIn };
           hasRead = true;
           wanted = lastRead;
-          if (isPath) remembered = readFolder;
+          if (isPath && !standsIn) remembered = readFolder;
           request.end();
         },
 

@@ -1985,7 +1985,7 @@ async function openFirstFolder(session) {
   }
 
   const result = await readFolder({ folder: session?.folder || "" });
-  if (result === "failed" && session?.folder) await readFolder({ folder: "" });
+  if (result === "failed" && session?.folder) await readFolder({ folder: "", standsIn: true });
   return false;
 }
 

@@ -109,6 +109,54 @@ test("the remembered folder gives way only to a folder that has been read", () =
   assert.equal(folders.remembered, "/images");
 });
 
+test("a folder that stands in for the remembered one does not take its place, also when it is read again", () => {
+  const folders = createFolderChoice({ rememberedFolder: "/last" });
+  folders.begin({ folder: "/last" }).fail();
+  folders.begin({ folder: "", standsIn: true }).succeed("images", { path: "/program/images" });
+  assert.equal(folders.wanted, "images");
+  assert.equal(folders.remembered, "/last");
+
+  // By Refresh, also twice and after a failure.
+  folders.begin().succeed("images", { path: "/program/images" });
+  assert.equal(folders.remembered, "/last");
+  folders.begin().fail();
+  folders.begin().succeed("images", { path: "/program/images" });
+  assert.equal(folders.remembered, "/last");
+});
+
+test("a choice of the user ends the standing in once its folder has been read", () => {
+  const folders = createFolderChoice({ rememberedFolder: "/last" });
+  folders.begin({ folder: "/last" }).fail();
+  folders.begin({ folder: "", standsIn: true }).succeed("images");
+
+  folders.begin({ folder: "/mistyped" }).fail();
+  assert.equal(folders.wanted, "images");
+  assert.equal(folders.remembered, "/last");
+  folders.begin().succeed("images");
+  assert.equal(folders.remembered, "/last");
+
+  folders.begin({ folder: "/typed" }).succeed("/typed");
+  assert.equal(folders.remembered, "/typed");
+  folders.begin().succeed("/typed");
+  // The same folder that stood in before, now chosen by the user.
+  folders.begin({ folder: "images" }).succeed("images");
+  assert.equal(folders.remembered, "images");
+});
+
+test("what is read without a choice after every folder has failed is no choice either", () => {
+  const folders = createFolderChoice({ rememberedFolder: "/last" });
+  folders.begin({ folder: "/last" }).fail();
+  folders.begin({ folder: "", standsIn: true }).fail();
+  folders.begin().succeed("images");
+  assert.equal(folders.remembered, "/last");
+
+  // Where nothing is remembered there is nothing to stand in for.
+  const fresh = createFolderChoice();
+  fresh.begin({ folder: "" }).fail();
+  fresh.begin().succeed("images");
+  assert.equal(fresh.remembered, "images");
+});
+
 test("a folder that is read again is not another folder", () => {
   const folders = createFolderChoice();
   // Nothing has been read yet: the folder that the page begins with is another one than none.
