@@ -21,6 +21,9 @@ const openFolderButton = document.querySelector("#openFolderButton");
 const openDrawLink = document.querySelector("#openDrawLink");
 const openLearnLink = document.querySelector("#openLearnLink");
 
+// What the page says while no photo is chosen.
+const noPhotoStatus = statusPill.textContent;
+
 let shownPhoto = null;
 let previewUrl = "";
 let paddleOcr = null;
@@ -88,7 +91,7 @@ function updateSummary() {
   recognizedSummary.textContent = `${characters.length} уникальных китайских символов: ${characters.join(" ")}`;
 }
 
-// Makes the preview agree with the field, which alone knows the chosen photo.
+// Makes the preview and the status agree with the field, which alone knows the chosen photo.
 function showChosenPhoto() {
   const file = photoInput.files[0] ?? null;
   if (file === shownPhoto) return;
@@ -99,9 +102,8 @@ function showChosenPhoto() {
   else photoPreview.removeAttribute("src");
   photoPreview.hidden = !file;
   photoPlaceholder.hidden = Boolean(file);
-  if (!file) return;
-  recognizeMessage.clear();
-  setStatus("Фото выбрано");
+  if (file) recognizeMessage.clear();
+  setStatus(file ? "Фото выбрано" : noPhotoStatus);
 }
 
 photoInput.addEventListener("change", showChosenPhoto);
