@@ -202,8 +202,11 @@ def is_hidden(typed_path, real_path, root, real_root):
     The typed names alone do not tell: Windows also calls ".deploy" "DEPLOY~1", and a link may
     lead into a hidden folder. A real place outside the program is where the user put a folder
     of theirs, and is not judged by its names. Without a real place (None) the typed names are
-    all there is to judge.
+    all there is to judge. Without the real place of the program (its folder was just renamed)
+    nothing can be shown to lie in it or outside it, and everything counts as hidden.
     """
+    if real_root is None:
+        return True
     try:
         typed = typed_path.relative_to(root).parts
     except ValueError:

@@ -1740,6 +1740,15 @@ class ServerTests(unittest.TestCase):
             with self.subTest(typed=typed, real=real):
                 self.assertEqual(server.is_hidden(Path(typed), Path(real), root, root), hidden)
 
+    def test_nothing_is_found_while_nobody_can_tell_where_the_program_lies(self):
+        def real_place(path):
+            return None if path == server.ROOT else server_library.real_place(path)
+
+        with patch("server.real_place", side_effect=real_place), patch("server.DrawingAppHandler.log_message"):
+            for path in ("/", "/app.js", "/missing"):
+                with self.subTest(path=path):
+                    self.assertEqual(self.request(path)[0], 404)
+
     @unittest.skipIf(os.name == "nt", "links need rights of their own on Windows")
     def test_a_link_into_a_hidden_folder_is_not_served(self):
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as outside:
