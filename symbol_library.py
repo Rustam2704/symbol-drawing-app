@@ -235,7 +235,9 @@ def read_character_record(path, character):
     # Opened once for both: the offsets must be those of the very file the record is read from.
     with path.open("rb") as handle:
         status = os.fstat(handle.fileno())
-        identity = (status.st_size, status.st_mtime_ns)
+        # Which file it is, and whether it was written since: a copy can keep the size and the
+        # date of the one it replaces, but no program sets the time of the last change (ctime).
+        identity = (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns)
         indexed = _indexes.get(path)
         if indexed is None or indexed[0] != identity:
             indexed = _indexes[path] = (identity, _build_line_index(handle))

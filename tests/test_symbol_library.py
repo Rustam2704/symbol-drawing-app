@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import unittest
 import zlib
 from itertools import count
@@ -554,6 +555,39 @@ class CharacterRecordTests(unittest.TestCase):
                 }
                 self.assertEqual(notes, {"一": None, "二": "new", "三": "a longer line than before"})
                 self.assertEqual(build.call_count, 2)
+
+    def check_other_records_of_the_same_size_and_date(self, put):
+        def write(target, characters):
+            lines = [json.dumps({"character": item}) for item in characters]
+            target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            os.utime(target, (1_700_000_000, 1_700_000_000))
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(symbol_library._indexes, clear=True):
+            path = Path(directory) / "graphics.txt"
+            write(path, "一二")
+            before = path.stat()
+            self.assertEqual(symbol_library.read_character_record(path, "一"), {"character": "一"})
+            put(path, lambda target: write(target, "二一"))
+            after = path.stat()
+            self.assertEqual((after.st_size, after.st_mtime_ns), (before.st_size, before.st_mtime_ns))
+            self.assertEqual(symbol_library.read_character_record(path, "一"), {"character": "一"})
+
+    def test_a_file_replaced_by_one_of_the_same_size_and_date_is_read_anew(self):
+        def replace(path, write):
+            newer = path.with_name("newer.txt")
+            write(newer)
+            os.replace(newer, path)
+
+        self.check_other_records_of_the_same_size_and_date(replace)
+
+    @unittest.skipIf(os.name == "nt", "the system tells no time of the last change there")
+    def test_a_file_written_over_with_the_same_size_and_date_is_read_anew(self):
+        def write_over(path, write):
+            # Past one tick of the clock that the time of a change is taken from.
+            time.sleep(0.05)
+            write(path)
+
+        self.check_other_records_of_the_same_size_and_date(write_over)
 
 
 def png_part(kind, data):
