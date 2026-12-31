@@ -796,8 +796,9 @@ def resolve_study_set_folder(raw_folder):
     folder = os.path.abspath(os.path.join(ROOT, str(raw_folder or "")))
     # "study-sets" may be a link: a set is known under it both as named and as resolved.
     roots = (os.path.abspath(STUDY_SETS), os.path.realpath(STUDY_SETS))
-    inside = os.path.normcase(folder + os.sep)
-    if not any(inside.startswith(os.path.normcase(root + os.sep)) for root in roots):
+    parent, name = os.path.split(folder)
+    # The sets lie side by side there; a hidden folder is one that is still being built.
+    if name.startswith(".") or os.path.normcase(parent) not in map(os.path.normcase, roots):
         raise ValueError("Only generated study-set folders can be opened.")
     if not os.path.isdir(folder):
         raise ValueError("Study-set folder was not found.")

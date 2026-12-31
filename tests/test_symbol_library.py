@@ -89,7 +89,10 @@ class StudySetTests(unittest.TestCase):
         self.assertEqual(symbol_library.resolve_study_set_folder(str(folder)), folder)
         neighbour = self.sets.with_name("study-sets-other")
         neighbour.mkdir()
-        for foreign in (neighbour, self.sets / ".." / "pictures", ""):
+        unfinished = self.sets / ".building-aaa"
+        unfinished.mkdir()
+        for foreign in (neighbour, self.sets / ".." / "pictures", "",
+                        self.sets, unfinished, folder / "makemeahanzi"):
             with self.subTest(folder=foreign), self.assertRaisesRegex(ValueError, "Only generated"):
                 symbol_library.resolve_study_set_folder(str(foreign))
 
@@ -528,30 +531,6 @@ class CharacterRecordTests(unittest.TestCase):
                         record = symbol_library.read_character_record(Path(directory) / name, character)
                         self.assertEqual(record, {"character": character, "file": name})
 
-
-def png_part(kind, data):
-    return len(data).to_bytes(4, "big") + kind + data + zlib.crc32(kind + data).to_bytes(4, "big")
-
-
-def sfnt(tables=(b"x" * 100, b"y" * 100), start=b"\x00\x01\x00\x00", at=0):
-    """A font file as far as its table of contents goes; at is where it lies in its file."""
-    offset = at + 12 + 16 * len(tables)
-    records = b""
-    for table in tables:
-        records += b"glyf" + bytes(4) + offset.to_bytes(4, "big") + len(table).to_bytes(4, "big")
-        offset += len(table)
-    return start + len(tables).to_bytes(2, "big") + bytes(6) + records + b"".join(tables)
-
-
-def collection(fonts=2):
-    data = b""
-    offsets = []
-    for _ in range(fonts):
-        offsets.append(12 + 4 * fonts + len(data))
-        data += sfnt(at=offsets[-1])
-    header = b"ttcf\x00\x01\x00\x00" + fonts.to_bytes(4, "big")
-    return header + b"".join(offset.to_bytes(4, "big") for offset in offsets) + data
-
     def test_a_file_that_was_replaced_is_read_anew_and_an_unchanged_one_is_not(self):
         def write(target, records):
             lines = [json.dumps({"character": item, "note": note}) for item, note in records]
@@ -575,6 +554,30 @@ def collection(fonts=2):
                 }
                 self.assertEqual(notes, {"一": None, "二": "new", "三": "a longer line than before"})
                 self.assertEqual(build.call_count, 2)
+
+
+def png_part(kind, data):
+    return len(data).to_bytes(4, "big") + kind + data + zlib.crc32(kind + data).to_bytes(4, "big")
+
+
+def sfnt(tables=(b"x" * 100, b"y" * 100), start=b"\x00\x01\x00\x00", at=0):
+    """A font file as far as its table of contents goes; at is where it lies in its file."""
+    offset = at + 12 + 16 * len(tables)
+    records = b""
+    for table in tables:
+        records += b"glyf" + bytes(4) + offset.to_bytes(4, "big") + len(table).to_bytes(4, "big")
+        offset += len(table)
+    return start + len(tables).to_bytes(2, "big") + bytes(6) + records + b"".join(tables)
+
+
+def collection(fonts=2):
+    data = b""
+    offsets = []
+    for _ in range(fonts):
+        offsets.append(12 + 4 * fonts + len(data))
+        data += sfnt(at=offsets[-1])
+    header = b"ttcf\x00\x01\x00\x00" + fonts.to_bytes(4, "big")
+    return header + b"".join(offset.to_bytes(4, "big") for offset in offsets) + data
 
 
 class FontSourceTests(unittest.TestCase):
