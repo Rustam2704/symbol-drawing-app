@@ -40,6 +40,7 @@ FONT_SOURCES = {
     },
 }
 
+# Data file -> (identity it was read in, character -> where its line begins).
 _indexes = {}
 # The beginnings of a font file of one font (sfnt) and of a collection of them.
 _SFNT_STARTS = (b"\x00\x01\x00\x00", b"OTTO", b"true", b"typ1")
@@ -210,33 +211,33 @@ def _builder_lock(building):
     return building.with_name(f"{building.name}.lock")
 
 
-def _build_line_index(path):
+def _build_line_index(handle):
     index = {}
-    with path.open("rb") as handle:
-        while True:
-            offset = handle.tell()
-            line = handle.readline()
-            if not line:
-                break
-            try:
-                character = json.loads(line).get("character")
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                continue
-            if character:
-                index[character] = offset
+    while True:
+        offset = handle.tell()
+        line = handle.readline()
+        if not line:
+            break
+        try:
+            character = json.loads(line).get("character")
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if character:
+            index[character] = offset
     return index
 
 
 def read_character_record(path, character):
-    resolved = path.resolve()
-    index = _indexes.get(resolved)
-    if index is None:
-        index = _build_line_index(resolved)
-        _indexes[resolved] = index
-    offset = index.get(character)
-    if offset is None:
-        return None
-    with resolved.open("rb") as handle:
+    # Opened once for both: the offsets must be those of the very file the record is read from.
+    with path.open("rb") as handle:
+        status = os.fstat(handle.fileno())
+        identity = (status.st_size, status.st_mtime_ns)
+        indexed = _indexes.get(path)
+        if indexed is None or indexed[0] != identity:
+            indexed = _indexes[path] = (identity, _build_line_index(handle))
+        offset = indexed[1].get(character)
+        if offset is None:
+            return None
         handle.seek(offset)
         return json.loads(handle.readline())
 

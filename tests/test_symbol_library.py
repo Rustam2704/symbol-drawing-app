@@ -512,6 +512,30 @@ def collection(fonts=2):
     header = b"ttcf\x00\x01\x00\x00" + fonts.to_bytes(4, "big")
     return header + b"".join(offset.to_bytes(4, "big") for offset in offsets) + data
 
+    def test_a_file_that_was_replaced_is_read_anew_and_an_unchanged_one_is_not(self):
+        def write(target, records):
+            lines = [json.dumps({"character": item, "note": note}) for item, note in records]
+            target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(symbol_library._indexes, clear=True):
+            path = Path(directory) / "graphics.txt"
+            write(path, [("一", "old"), ("二", "old")])
+            with patch.object(
+                symbol_library, "_build_line_index", wraps=symbol_library._build_line_index
+            ) as build:
+                for character in "一二三":
+                    symbol_library.read_character_record(path, character)
+                self.assertEqual(build.call_count, 1)
+                newer = Path(directory) / "newer.txt"
+                write(newer, [("三", "a longer line than before"), ("二", "new")])
+                os.replace(newer, path)
+                notes = {
+                    character: (symbol_library.read_character_record(path, character) or {}).get("note")
+                    for character in "一二三"
+                }
+                self.assertEqual(notes, {"一": None, "二": "new", "三": "a longer line than before"})
+                self.assertEqual(build.call_count, 2)
+
 
 class FontSourceTests(unittest.TestCase):
     def setUp(self):
