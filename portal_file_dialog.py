@@ -28,12 +28,14 @@ def _patterns(extensions):
     ]
 
 
-# By extension, not by type: a type covers names the pad does not open, such as ".jfif".
-_FILTERS = [
-    ("Images and PDF", _patterns(LIBRARY_EXTENSIONS)),
-    ("Images", _patterns(IMAGE_EXTENSIONS)),
-    ("PDF", _patterns(LIBRARY_EXTENSIONS - IMAGE_EXTENSIONS)),
-]
+# What the dialog of any system offers, the first one at once. By extension, not by type: a type
+# covers names the pad does not open, such as ".jfif".
+FILE_KINDS = (
+    ("Images and PDF", LIBRARY_EXTENSIONS),
+    ("Images", IMAGE_EXTENSIONS),
+    ("PDF", LIBRARY_EXTENSIONS - IMAGE_EXTENSIONS),
+)
+_FILTERS = [(label, _patterns(extensions)) for label, extensions in FILE_KINDS]
 
 
 def _watch_client(GLib, client, on_gone):

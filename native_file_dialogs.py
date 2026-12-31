@@ -11,7 +11,6 @@ import sys
 from threading import Lock
 
 import portal_file_dialog
-from server_library import IMAGE_EXTENSIONS, LIBRARY_EXTENSIONS
 
 # One dialog at a time: a second request must not open a second window behind the first.
 _dialog_lock = Lock()
@@ -99,9 +98,7 @@ def select_image_or_pdf(initial_dir, dialog_x, dialog_y, client=None):
             dialog_y=dialog_y,
             title=title,
             filetypes=[
-                ("Images and PDF", _patterns(LIBRARY_EXTENSIONS)),
-                ("Images", _patterns(IMAGE_EXTENSIONS)),
-                ("PDF", _patterns(LIBRARY_EXTENSIONS - IMAGE_EXTENSIONS)),
+                (label, _patterns(extensions)) for label, extensions in portal_file_dialog.FILE_KINDS
             ],
         )
 

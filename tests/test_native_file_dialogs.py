@@ -145,6 +145,23 @@ class NativeFileDialogTests(unittest.TestCase):
                             extension in accepted[label],
                         )
 
+    @patch("native_file_dialogs._create_dialog_root")
+    @patch("native_file_dialogs._uses_portal", return_value=False)
+    def test_the_dialog_of_tk_offers_the_same_kinds_in_the_same_order(self, _uses_portal, _create_dialog_root):
+        tkinter = Mock()
+        with patch.dict(sys.modules, {"tkinter": tkinter}):
+            native_file_dialogs.select_image_or_pdf("/images", 20, 30)
+        offered = tkinter.filedialog.askopenfilename.call_args.kwargs["filetypes"]
+        self.assertEqual(
+            [(label, set(patterns.split())) for label, patterns in offered],
+            [
+                ("Images and PDF", {f"*{extension}" for extension in LIBRARY_EXTENSIONS}),
+                ("Images", {f"*{extension}" for extension in IMAGE_EXTENSIONS}),
+                ("PDF", {"*.pdf"}),
+            ],
+        )
+        self.assertEqual([label for label, _ in offered], [label for label, _ in portal_file_dialog._FILTERS])
+
 
 class FakeBus:
     """The desktop's side of the dialog: on_open plays what happens while it is shown."""
