@@ -93,6 +93,46 @@ class StudySetTests(unittest.TestCase):
             with self.subTest(folder=foreign), self.assertRaisesRegex(ValueError, "Only generated"):
                 symbol_library.resolve_study_set_folder(str(foreign))
 
+    def test_a_link_that_leads_nowhere_takes_its_name(self):
+        self.sets.mkdir()
+        (self.sets / "Lesson").symlink_to("nowhere")
+        folder, manifest = self.generate("你")
+        self.assertEqual((folder.name, manifest["name"]), ("Lesson-2", "Lesson-2"))
+        self.assertTrue((self.sets / "Lesson").is_symlink())
+
+    def test_a_name_or_a_text_that_cannot_be_stored_is_refused_before_anything_is_built(self):
+        for name, text, message in (
+            ("𠀀" * 64, "你", "80 characters or fewer"),
+            ("Lesson \ud83d", "你", "broken character"),
+            ("Lesson", "你\ud83d", "broken character"),
+        ):
+            with (
+                self.subTest(name=name, text=text),
+                patch.object(symbol_library, "_copy_picture") as copy,
+                self.assertRaisesRegex(ValueError, message),
+            ):
+                self.generate(text, name)
+            copy.assert_not_called()
+            self.assertFalse(self.sets.exists())
+
+    def test_the_longest_names_leave_room_for_a_number(self):
+        for name in ("你" * 80, "𠀀" * 60):
+            with self.subTest(name=name):
+                self.assertEqual(self.generate("你", name)[0].name, name)
+                self.assertEqual(self.generate("你", name)[0].name, f"{name}-2")
+
+    def test_a_picture_outside_the_set_is_no_picture_of_it(self):
+        folder, manifest = self.generate("你")
+        entry = manifest["files"]["makemeahanzi"][0]
+        outside = self.pictures / f"{ord('你')}-still.svg"
+        beside = folder / "beside.svg"
+        beside.write_bytes(b"<svg/>")
+        for name in (str(outside), f"../../../pictures/{outside.name}", "../beside.svg", f"./{entry['name']}"):
+            changed = {**manifest, "files": {"makemeahanzi": [{**entry, "name": name}]}}
+            (folder / "manifest.json").write_text(json.dumps(changed), encoding="utf-8")
+            with self.subTest(name=name):
+                self.assertEqual(symbol_library.describe_study_set(folder)["characters"], [])
+
     def test_a_set_is_opened_by_its_place_in_the_program_wherever_that_was_started(self):
         folder, _ = self.generate("你")
         self.sets.with_name("study-sets-other").mkdir()
@@ -444,7 +484,7 @@ class StudySetTests(unittest.TestCase):
 
     def test_a_picture_name_that_leads_nowhere_does_not_stop_the_list(self):
         folder, manifest = self.generate("你")
-        for name, listed in (("a\0.svg", [[]]), ("a" * 300, [[]]), ("..", [[]]), ("/", [])):
+        for name, listed in (("a\0.svg", [[]]), ("a" * 300, [[]]), ("..", [[]]), ("/", [[]])):
             manifest["files"]["makemeahanzi"][0]["name"] = name
             (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
             with self.subTest(name=name), patch("symbol_library.say"):

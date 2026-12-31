@@ -55,9 +55,12 @@ _windows_devices = frozenset(
     ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
     + [port + digit for port in ("COM", "LPT") for digit in "123456789¹²³"]
 )
-# The name of one folder and never a path, on any system: "C:" leads to another drive, and
-# Windows drops dots and spaces at the end of a name.
+# The name of one file or folder and never a path, on any system: "C:" leads to another drive,
+# and Windows drops dots and spaces at the end of a name.
 _plain_name = re.compile(r"(?![. ]*\Z)[^/\\:\x00]+")
+# Systems allow 255 bytes for the name of a folder; the rest is left for the number that a name
+# gets when it is taken. 80 characters of three bytes, as most Chinese ones have, still fit.
+_SET_NAME_BYTES = 240
 _building_prefix = ".building-"
 # The record of a set: the pictures of every character in every font, and the text it was made
 # from. A set of all 9574 characters in three fonts takes 2.3 MB without its text.
@@ -134,7 +137,8 @@ def safe_set_name(raw_name):
     # On every system: a set made on one is carried to another.
     if name.partition(".")[0].rstrip(" ").upper() in _windows_devices:
         name = f"_{name}"
-    if len(name) > 80:
+    # Half of a surrogate pair is only counted here: the record of the set refuses it.
+    if len(name) > 80 or len(name.encode("utf-8", "surrogatepass")) > _SET_NAME_BYTES:
         raise ValueError("The text name must be 80 characters or fewer.")
     return name
 
@@ -179,7 +183,7 @@ def publish_set_folder(building, base):
         name = base if revision == 1 else f"{base}-{revision}"
         candidate = STUDY_SETS / name
         revision += 1
-        if candidate.exists():
+        if os.path.lexists(candidate):
             continue
         manifest_path = building / "manifest.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -190,7 +194,7 @@ def publish_set_folder(building, base):
         try:
             os.rename(building, candidate)
         except OSError:
-            if candidate.exists():
+            if os.path.lexists(candidate):
                 continue
             raise
         try:
@@ -578,7 +582,6 @@ def generate_study_set(name, raw_text, requested_fonts):
         _check_source(font_key)
 
     base = safe_set_name(name)
-    STUDY_SETS.mkdir(parents=True, exist_ok=True)
     manifest = {
         "name": base,
         "sourceName": base,
@@ -589,7 +592,10 @@ def generate_study_set(name, raw_text, requested_fonts):
         "missing": {},
         "dropped": dropped,
     }
+    # A name or a text that no record can hold is refused before a picture is made for it.
+    _encode_manifest(manifest)
 
+    STUDY_SETS.mkdir(parents=True, exist_ok=True)
     # Built under a hidden name: a set interrupted half-way never appears among the others.
     building = STUDY_SETS / f"{_building_prefix}{uuid4().hex}"
     with hold(_builder_lock(building)):
@@ -632,9 +638,12 @@ def _build_study_set(building, base, manifest):
 
 def _symbol_picture_exists(folder, name):
     """Whether the set has this picture; ValueError when its folder cannot be entered to look."""
+    # A path would lead to a picture that lies elsewhere.
+    if not _plain_name.fullmatch(name):
+        return False
     path = folder / name
     # A crop turns an SVG symbol into a PNG of the same name.
-    return bool(name) and (examine_entry(path) == FILE or examine_entry(path.with_suffix(".png")) == FILE)
+    return examine_entry(path) == FILE or examine_entry(path.with_suffix(".png")) == FILE
 
 
 def read_study_set(folder):
@@ -690,15 +699,24 @@ def _are_entries(value):
     )
 
 
-def _write_manifest(folder, manifest):
-    """Write the manifest of a set that is being built; ValueError when it would be no set."""
-    written = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+def _encode_manifest(manifest):
+    """Return the bytes of the manifest of a set; ValueError when they would make no set."""
+    try:
+        written = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise ValueError(
+            "The name or the text contains a broken character (half of a surrogate pair)."
+        ) from error
     if len(written) > MANIFEST_LIMIT:
         raise ValueError(
             f"The text is too long for one study set: its record would take {len(written)} bytes,"
             f" and {MANIFEST_LIMIT} is the most."
         )
-    (folder / "manifest.json").write_bytes(written)
+    return written
+
+
+def _write_manifest(folder, manifest):
+    (folder / "manifest.json").write_bytes(_encode_manifest(manifest))
 
 
 def set_font_folders(folder, manifest):
