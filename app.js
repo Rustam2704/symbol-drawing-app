@@ -49,6 +49,7 @@ import { createImageCropService } from "./modules/image-crop-service.js";
 import { createKeyboardShortcutHandler } from "./modules/keyboard-shortcuts.js";
 import { createPdfService } from "./modules/pdf-service.js";
 import { createPictureLayout } from "./modules/picture-layout.js";
+import { pressEndsGesture, recordPointer } from "./modules/pointer-gesture.js";
 import { createRangeSlider, watchPress } from "./modules/range-slider.js";
 import { createRequestGate } from "./modules/request-gate.js";
 import { createSessionStore } from "./modules/session-store.js";
@@ -312,7 +313,7 @@ function recordHistory(kind) {
 const FILE_CROP_PADDING = 40;
 
 const cropState = {
-  pointerId: null,
+  pointer: null,
   useFullImage: false,
   previewRect: null,
   frame: createCropFrame(makeCornerFrame),
@@ -322,7 +323,7 @@ const fileCropState = {
   // The picture and the file this dialog was opened for. Whatever is loaded meanwhile, only
   // these are cut and saved.
   job: null,
-  pointerId: null,
+  pointer: null,
   previewRect: null,
   frame: createCropFrame(makeSquareFrame),
 };
@@ -1010,17 +1011,6 @@ function releasePointer() {
 }
 
 function startDrawing(event) {
-  // Whether a pointer is down is the browser's knowledge, and the pad only hears of it. A menu or
-  // a dialog of the system may take the release of a gesture and report nothing; with the mouse the
-  // next move tells of the released button (isEndOfMouseDrag), a finger or a pen does not move
-  // then. The next press tells it: the pressed pointer was up until now, and so was every other
-  // one of its type if the browser calls this one primary. A finger may come back with a new id.
-  const recorded = state.activePointer;
-  const isAloneOfItsType = event.isPrimary && event.pointerType === recorded?.type;
-  if (event.pointerId === recorded?.id || isAloneOfItsType) {
-    finishActiveStroke();
-    releasePointer();
-  }
   // Only the pen's tip, a finger and the left button draw.
   if (event.button !== 0) return;
   event.preventDefault();
@@ -1034,7 +1024,7 @@ function startDrawing(event) {
   // Otherwise a slider or a field that was used last keeps taking the keys.
   document.activeElement?.blur?.();
   canvas.setPointerCapture(event.pointerId);
-  state.activePointer = { id: event.pointerId, type: event.pointerType };
+  state.activePointer = recordPointer(event);
 
   if (state.toolMode === "hand") {
     state.lastPanPoint = getPoint(event);
@@ -1382,7 +1372,7 @@ function getCropPoint(event) {
 
 function showCropDialogPicture() {
   cropState.frame.set(null);
-  cropState.pointerId = null;
+  cropState.pointer = null;
   cropState.useFullImage = false;
   fitCropCanvas();
   drawCropPreview();
@@ -1453,7 +1443,7 @@ function openFileCropDialog() {
   }
 
   fileCropState.job = { item: state.sourceItem, image: state.backgroundImage };
-  fileCropState.pointerId = null;
+  fileCropState.pointer = null;
   setDefaultFileCropSelection();
   fileCropDialog.showModal();
   applyFileCropButton.focus();
@@ -1830,19 +1820,26 @@ applyCropButton.addEventListener("click", () => {
   saveSession();
 });
 
+// Ends a drag in a crop dialog. The frame stays as it was dragged.
+function releaseCropPointer(dialogState, surface) {
+  const { id } = dialogState.pointer;
+  dialogState.pointer = null;
+  if (surface.hasPointerCapture(id)) surface.releasePointerCapture(id);
+}
+
 cropCanvas.addEventListener("pointerdown", (event) => {
-  if (!state.backgroundImage || cropState.pointerId !== null || event.button !== 0) {
+  if (!state.backgroundImage || cropState.pointer || event.button !== 0) {
     return;
   }
 
   event.preventDefault();
   cropCanvas.setPointerCapture(event.pointerId);
-  cropState.pointerId = event.pointerId;
+  cropState.pointer = recordPointer(event);
   cropState.frame.startDrag(getCropPoint(event), cropState.previewRect);
 });
 
 cropCanvas.addEventListener("pointermove", (event) => {
-  if (event.pointerId !== cropState.pointerId) {
+  if (event.pointerId !== cropState.pointer?.id) {
     return;
   }
 
@@ -1856,8 +1853,8 @@ cropCanvas.addEventListener("pointermove", (event) => {
 });
 
 function endCropSelection(event) {
-  if (event.pointerId !== cropState.pointerId) return;
-  cropState.pointerId = null;
+  if (event.pointerId !== cropState.pointer?.id) return;
+  releaseCropPointer(cropState, cropCanvas);
   if (event.type === "pointercancel") {
     cropState.frame.cancelDrag();
     drawCropPreview();
@@ -1875,18 +1872,18 @@ autoCropButton.addEventListener("click", applyAutoCrop);
 applyFileCropButton.addEventListener("click", saveFileCrop);
 
 fileCropCanvas.addEventListener("pointerdown", (event) => {
-  if (!fileCropState.job || fileCropState.pointerId !== null || event.button !== 0) {
+  if (!fileCropState.job || fileCropState.pointer || event.button !== 0) {
     return;
   }
 
   event.preventDefault();
   fileCropCanvas.setPointerCapture(event.pointerId);
-  fileCropState.pointerId = event.pointerId;
+  fileCropState.pointer = recordPointer(event);
   fileCropState.frame.startDrag(getFileCropPoint(event), fileCropState.previewRect);
 });
 
 fileCropCanvas.addEventListener("pointermove", (event) => {
-  if (event.pointerId !== fileCropState.pointerId) {
+  if (event.pointerId !== fileCropState.pointer?.id) {
     return;
   }
 
@@ -1901,8 +1898,8 @@ fileCropCanvas.addEventListener("pointermove", (event) => {
 });
 
 function endFileCropSelection(event) {
-  if (event.pointerId !== fileCropState.pointerId) return;
-  fileCropState.pointerId = null;
+  if (event.pointerId !== fileCropState.pointer?.id) return;
+  releaseCropPointer(fileCropState, fileCropCanvas);
   if (event.type === "pointercancel") {
     fileCropState.frame.cancelDrag();
     drawFileCropPreview();
@@ -1912,6 +1909,15 @@ fileCropCanvas.addEventListener("pointerup", endFileCropSelection);
 fileCropCanvas.addEventListener("pointercancel", endFileCropSelection);
 fileCropCanvas.addEventListener("lostpointercapture", endFileCropSelection);
 
+// In the capture phase, so that a surface that is pressed finds only pointers that are down.
+document.addEventListener("pointerdown", (event) => {
+  if (pressEndsGesture(state.activePointer, event)) {
+    finishActiveStroke();
+    releasePointer();
+  }
+  if (pressEndsGesture(cropState.pointer, event)) releaseCropPointer(cropState, cropCanvas);
+  if (pressEndsGesture(fileCropState.pointer, event)) releaseCropPointer(fileCropState, fileCropCanvas);
+}, { capture: true });
 canvas.addEventListener("pointerdown", startDrawing);
 canvas.addEventListener("pointermove", continueDrawing);
 canvas.addEventListener("pointerup", stopDrawing);
