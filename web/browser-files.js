@@ -4,6 +4,9 @@ const ARCHIVE_FOLDER = "crop-originals-signs-app";
 const SET_MANIFEST = "manifest.json";
 // As MANIFEST_LIMIT in symbol_library.py.
 const MANIFEST_LIMIT = 16 * 1024 * 1024;
+// As MANIFEST_LEVELS in symbol_library.py: so many objects and lists may lie one in another, the
+// manifest itself included.
+const MANIFEST_LEVELS = 100;
 // One name for the whole program: two tabs must not choose names or replace files at once.
 const CROP_LOCK = "symbol-practice-pad:crop";
 
@@ -28,6 +31,13 @@ async function setFontFolders(getManifest) {
   const areEntries = (value) => Array.isArray(value) && value.every((entry) => (
     isObject(entry) && typeof entry.character === "string" && typeof entry.name === "string"
   ));
+  const isDeeperThan = (levels, record) => {
+    let level = [record];
+    for (let passed = 0; passed < levels; passed += 1) {
+      level = level.flatMap((outer) => Object.values(outer).filter((inner) => isObject(inner) || Array.isArray(inner)));
+    }
+    return level.length > 0;
+  };
   let manifest;
   try {
     const file = await getManifest();
@@ -39,6 +49,7 @@ async function setFontFolders(getManifest) {
     return null;
   }
   const isSet = isObject(manifest)
+    && !isDeeperThan(MANIFEST_LEVELS, manifest)
     && areTexts(manifest.characters)
     && (!("fonts" in manifest) || areTexts(manifest.fonts))
     && isObject(manifest.files)

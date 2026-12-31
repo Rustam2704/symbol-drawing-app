@@ -414,6 +414,31 @@ class StudySetTests(unittest.TestCase):
                 path.write_bytes(content)
                 self.assertEqual(symbol_library.read_study_set(folder) is not None, is_set)
 
+    def test_an_integer_of_any_length_is_a_number(self):
+        folder, _ = self.generate("你")
+        path = folder / "manifest.json"
+        written = path.read_bytes()
+        for sign in (b"", b"-"):
+            with self.subTest(sign=sign):
+                path.write_bytes(written.replace(b"{", b'{"note": ' + sign + b"1" * 5000 + b", ", 1))
+                self.assertIsNotNone(symbol_library.read_study_set(folder))
+
+    def test_a_record_of_more_than_a_hundred_levels_is_no_set(self):
+        folder, _ = self.generate("你")
+        path = folder / "manifest.json"
+        written = path.read_bytes()
+        # The record itself is the first level.
+        for levels, is_set in ((100, True), (101, False), (100_000, False)):
+            lists = levels - 1
+            objects = lists // 2
+            for value in (
+                b"[" * lists + b"]" * lists,
+                b'{"a": [' * objects + b"[" * (lists % 2) + b"]" * (lists % 2) + b"]}" * objects,
+            ):
+                with self.subTest(levels=levels, value=value[:8]):
+                    path.write_bytes(written.replace(b"{", b'{"note": ' + value + b", ", 1))
+                    self.assertEqual(symbol_library.read_study_set(folder) is not None, is_set)
+
     def test_a_file_that_is_no_svg_counts_as_missing(self):
         (self.pictures / f"{ord('好')}-still.svg").write_bytes(b"<html><body>404</body></html>")
         _, manifest = self.generate("你好")

@@ -65,6 +65,10 @@ _building_prefix = ".building-"
 # The record of a set: the pictures of every character in every font, and the text it was made
 # from. A set of all 9574 characters in three fonts takes 2.3 MB without its text.
 MANIFEST_LIMIT = 16 * 1024 * 1024
+# How many objects and lists of a record may lie one in another, the record itself included; one
+# that the program writes has four. As MANIFEST_LEVELS in web/browser-files.js: without a limit of
+# their own, Python and the browser would each give up at another depth.
+MANIFEST_LEVELS = 100
 
 # In the folder of a font in the cache: held while a picture is written there.
 _CACHE_LOCK = ".render-lock"
@@ -656,7 +660,8 @@ def read_study_set(folder):
 
     The rule: folder/manifest.json is an ordinary file of at most MANIFEST_LIMIT bytes, all of
     them valid UTF-8 (a byte order mark is allowed), with JSON as the standard has it: no NaN,
-    no Infinity. Its top value is an object, "characters" is a list of texts, "fonts" (which may
+    no Infinity, but numbers of any length. At most MANIFEST_LEVELS objects and lists lie one in
+    another. Its top value is an object, "characters" is a list of texts, "fonts" (which may
     be absent) is a list of texts, and "files" is an object (font key -> list) whose every value
     is a list of objects with the texts "character" and "name", and whose every key is the plain
     name of one folder: more than dots and spaces, without "/", "\\", ":" and NUL. The mere
@@ -674,10 +679,12 @@ def read_study_set(folder):
             written = file.read(MANIFEST_LIMIT + 1)
         if len(written) > MANIFEST_LIMIT:
             return None
-        manifest = json.loads(written.decode("utf-8-sig"), parse_constant=_refuse_constant)
+        manifest = json.loads(
+            written.decode("utf-8-sig"), parse_constant=_refuse_constant, parse_int=_read_integer
+        )
     except (OSError, ValueError, RecursionError, MemoryError):
         return None
-    if not isinstance(manifest, dict):
+    if not isinstance(manifest, dict) or _is_deeper_than(MANIFEST_LEVELS, manifest):
         return None
     if not _are_texts(manifest.get("characters")) or not _are_texts(manifest.get("fonts", [])):
         return None
@@ -691,6 +698,27 @@ def read_study_set(folder):
 
 def _refuse_constant(name):
     raise ValueError(f"{name} is no JSON")
+
+
+def _read_integer(digits):
+    """Python refuses to convert an integer of thousands of digits; a browser reads every number so."""
+    try:
+        return int(digits)
+    except ValueError:
+        return float(digits)
+
+
+def _is_deeper_than(levels, record):
+    """Whether more objects and lists than that lie one in another, the record being the first."""
+    level = [record]
+    for _ in range(levels):
+        level = [
+            inner
+            for outer in level
+            for inner in (outer.values() if isinstance(outer, dict) else outer)
+            if isinstance(inner, (dict, list))
+        ]
+    return bool(level)
 
 
 def _are_texts(value):

@@ -425,6 +425,25 @@ test("a manifest larger than a set's can be is not read", async () => {
   }
 });
 
+test("a manifest of more than a hundred levels is no set's, an integer of any length is a number", async () => {
+  const paths = ["project/manifest.json", "project/icon.png", "project/node_modules/logo.png"];
+  // The manifest itself is the first level.
+  const nested = (levels) => "[".repeat(levels - 1) + "]".repeat(levels - 1);
+  const nestedObjects = (levels) => '{"a":'.repeat(levels - 1) + "1" + "}".repeat(levels - 1);
+  for (const [title, note, expected] of [
+    ["100 lists", nested(100), ["logo.png"]],
+    ["101 lists", nested(101), ["icon.png"]],
+    ["100 objects", nestedObjects(100), ["logo.png"]],
+    ["101 objects", nestedObjects(101), ["icon.png"]],
+    ["100000 lists", nested(100000), ["icon.png"]],
+    ["5000 digits", "1".repeat(5000), ["logo.png"]],
+  ]) {
+    const listed = selectFiles(paths, setManifest("node_modules").replace("{", `{"note": ${note}, `));
+    await listed.chooseFolder();
+    assert.deepEqual((await listed.scan()).items.map((item) => item.name), expected, title);
+  }
+});
+
 test("an entry that cannot be read is left out of the list", async () => {
   const directory = memoryDirectory("practice", { "gone.png": "gone", "kept.png": "kept" });
   directory.unreadable.add("gone.png");
