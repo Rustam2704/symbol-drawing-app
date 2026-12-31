@@ -1013,9 +1013,11 @@ function startDrawing(event) {
   // Whether a pointer is down is the browser's knowledge, and the pad only hears of it. A menu or
   // a dialog of the system may take the release of a gesture and report nothing; with the mouse the
   // next move tells of the released button (isEndOfMouseDrag), a finger or a pen does not move
-  // then. So a pointer that is down and is pressed again has ended its former gesture: this press
-  // is the first word of it.
-  if (event.pointerId === state.activePointer?.id) {
+  // then. The next press tells it: the pressed pointer was up until now, and so was every other
+  // one of its type if the browser calls this one primary. A finger may come back with a new id.
+  const recorded = state.activePointer;
+  const isAloneOfItsType = event.isPrimary && event.pointerType === recorded?.type;
+  if (event.pointerId === recorded?.id || isAloneOfItsType) {
     finishActiveStroke();
     releasePointer();
   }
