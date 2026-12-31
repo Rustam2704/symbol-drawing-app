@@ -157,6 +157,98 @@ test("what is read without a choice after every folder has failed is no choice e
   assert.equal(fresh.remembered, "images");
 });
 
+// What a page finds in the record of the session when it opens: the folder and whether it was read.
+const reopen = ({ remembered, isRememberedUnread }) => (
+  createFolderChoice({ rememberedFolder: remembered, isRememberedUnread })
+);
+const readAtStart = (folders) => folders.begin({ folder: folders.remembered, atStart: true });
+const stateOf = ({ remembered, isRememberedUnread }) => ({ remembered, isRememberedUnread });
+const READ = { remembered: "/last", isRememberedUnread: false };
+const UNREAD = { remembered: "/last", isRememberedUnread: true };
+
+test("the start tells that the remembered folder cannot be read any more", () => {
+  const folders = createFolderChoice({ rememberedFolder: "/last" });
+  assert.deepEqual(stateOf(folders), READ);
+  assert.equal(readAtStart(folders).fail({ isRefused: true }), true);
+  assert.deepEqual(stateOf(folders), UNREAD);
+});
+
+test("the start is silent as long as the remembered folder stays away, and tells when it goes again", () => {
+  const second = reopen(UNREAD);
+  assert.equal(readAtStart(second).fail({ isRefused: true }), false);
+  assert.deepEqual(stateOf(second), UNREAD);
+
+  const third = reopen(second);
+  readAtStart(third).succeed("/last");
+  assert.deepEqual(stateOf(third), READ);
+
+  const fourth = reopen(third);
+  assert.equal(readAtStart(fourth).fail({ isRefused: true }), true);
+  assert.deepEqual(stateOf(fourth), UNREAD);
+});
+
+test("a failure is always told to the user who has asked for the folder", () => {
+  const folders = reopen(UNREAD);
+  assert.equal(folders.begin({ folder: "/last" }).fail({ isRefused: true }), true);
+  assert.deepEqual(stateOf(folders), UNREAD);
+  assert.equal(folders.begin({ folder: "/last", fromLink: true }).fail({ isRefused: true }), true);
+  assert.equal(folders.begin({ folder: "/mistyped" }).fail({ isRefused: true }), true);
+  assert.deepEqual(stateOf(folders), UNREAD);
+
+  // Refresh while the page still reads the folder that it begins with.
+  readAtStart(folders);
+  const again = folders.begin();
+  assert.equal(again.folder, "/last");
+  assert.equal(again.fail({ isRefused: true }), true);
+  // And after that.
+  assert.equal(folders.begin().fail({ isRefused: true }), true);
+  assert.deepEqual(stateOf(folders), UNREAD);
+});
+
+test("Refresh finds out that the remembered folder is gone", () => {
+  const folders = createOpened("/last");
+  assert.equal(folders.begin().fail({ isRefused: true }), true);
+  assert.deepEqual(stateOf(folders), UNREAD);
+  folders.begin().succeed("/last");
+  assert.deepEqual(stateOf(folders), READ);
+});
+
+test("a failure in which nobody has answered says nothing of the remembered folder", () => {
+  for (const state of [READ, UNREAD]) {
+    const folders = reopen(state);
+    assert.equal(readAtStart(folders).fail(), true);
+    assert.deepEqual(stateOf(folders), state);
+    assert.equal(folders.begin({ folder: "/last" }).fail(), true);
+    assert.deepEqual(stateOf(folders), state);
+  }
+});
+
+test("where no folder is remembered, the start tells every failure", () => {
+  const folders = createFolderChoice();
+  for (let start = 0; start < 2; start += 1) {
+    assert.equal(readAtStart(folders).fail({ isRefused: true }), true);
+    assert.deepEqual(stateOf(folders), { remembered: "", isRememberedUnread: false });
+  }
+});
+
+test("only a folder that the user has chosen changes what is known of the remembered one", () => {
+  for (const state of [READ, UNREAD]) {
+    const folders = reopen(state);
+    assert.equal(folders.begin({ folder: "", standsIn: true }).fail({ isRefused: true }), true);
+    assert.deepEqual(stateOf(folders), state);
+    folders.begin({ folder: "", standsIn: true }).succeed("images");
+    assert.deepEqual(stateOf(folders), state);
+    folders.begin().succeed("images");
+    assert.equal(folders.begin().fail({ isRefused: true }), true);
+    assert.deepEqual(stateOf(folders), state);
+    folders.begin({ folder: "" }).succeed("Lesson", { isPath: false });
+    assert.deepEqual(stateOf(folders), state);
+
+    folders.begin({ folder: "/typed" }).succeed("/typed");
+    assert.deepEqual(stateOf(folders), { remembered: "/typed", isRememberedUnread: false });
+  }
+});
+
 test("a folder that is read again is not another folder", () => {
   const folders = createFolderChoice();
   // Nothing has been read yet: the folder that the page begins with is another one than none.

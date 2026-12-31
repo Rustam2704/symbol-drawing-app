@@ -257,6 +257,7 @@ const sessionStore = createSessionStore({ tab: ensureTabIdentity() });
 const session = sessionStore.read();
 const folderChoice = createFolderChoice({
   rememberedFolder: session?.folder,
+  isRememberedUnread: session?.folderUnread,
   canReadPaths: () => state.fileSource === "local",
 });
 let sessionRestored = false;
@@ -293,6 +294,7 @@ function saveSession() {
     penColor: state.penColor,
     recentColors: state.recentColors,
     folder: folderChoice.remembered,
+    folderUnread: folderChoice.isRememberedUnread,
     picture: item && item.source !== "browser"
       ? makePictureRecord({ item, page: state.pdfPage, place: pictureLayout.record })
       : awaitedPicture,
@@ -1583,8 +1585,8 @@ async function readFolder(choice) {
   // A path, but no server that could read it.
   if (!reading) return "failed";
 
+  const isBrowser = state.fileSource === "browser";
   try {
-    const isBrowser = state.fileSource === "browser";
     const result = isBrowser
       ? await browserFiles.scan()
       : await libraryApi.listImages(reading.folder, { signal: reading.signal, fromLink: reading.fromLink });
@@ -1604,11 +1606,14 @@ async function readFolder(choice) {
     return "read";
   } catch (error) {
     if (!reading.isCurrent()) return "replaced";
-    reading.fail();
+    const wasUnread = folderChoice.isRememberedUnread;
+    const isToTell = reading.fail({ isRefused: !isBrowser && !isServerAbsent(error) });
+    // The next start must know it, also when no other folder can be read in place of this one.
+    if (folderChoice.isRememberedUnread !== wasUnread) saveSession();
     if (isServerAbsent(error) && !state.serverAnswered) {
       // The page is open without the program's server, as on the public site.
       setFileSource("browser");
-    } else {
+    } else if (isToTell) {
       noticeLine.say(getErrorMessage(error));
     }
     updateFolderDisplay();
@@ -2000,7 +2005,7 @@ async function openFirstFolder(session) {
     state.librarySort = usualSort;
   }
 
-  const result = await readFolder({ folder: session?.folder || "" });
+  const result = await readFolder({ folder: session?.folder || "", atStart: true });
   if (result === "failed" && session?.folder) await readFolder({ folder: "", standsIn: true });
   return false;
 }

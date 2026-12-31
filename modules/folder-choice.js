@@ -6,7 +6,12 @@ import { createRequestGate } from "./request-gate.js";
 // something only to the program's server.
 // A folder is asked for and remembered by `folder`: the name the server gives it or, until it is read,
 // what the user has typed or a link has named. The user is shown `path`, where the folder lies today.
-export function createFolderChoice({ rememberedFolder = "", canReadPaths = () => true } = {}) {
+// `rememberedFolder` and `isRememberedUnread` are what the last session has left.
+export function createFolderChoice({
+  rememberedFolder = "",
+  isRememberedUnread = false,
+  canReadPaths = () => true,
+} = {}) {
   const gate = createRequestGate();
   // `standsIn`: nobody has chosen this folder, it is read because the remembered one cannot be.
   // Until a folder has been read, that is true of the one the server begins with, too.
@@ -14,6 +19,7 @@ export function createFolderChoice({ rememberedFolder = "", canReadPaths = () =>
   let hasRead = false;
   let wanted = lastRead;
   let remembered = rememberedFolder;
+  let isUnread = isRememberedUnread;
 
   return {
     get wanted() {
@@ -42,11 +48,18 @@ export function createFolderChoice({ rememberedFolder = "", canReadPaths = () =>
       return remembered;
     },
 
+    // Whether the server refused the last reading of the remembered folder.
+    get isRememberedUnread() {
+      return isUnread;
+    },
+
     // Without a choice the wanted folder is read again, in the way in which it was asked for.
     // Answers null for a choice by path where nobody can read it: the wanted folder stays.
+    // `atStart`: the page itself asks for the remembered folder because it opens. That is true of
+    // this one reading and not kept with the wanted folder: whoever has it read again is the user.
     begin(choice = null) {
       if (choice && !canReadPaths()) return null;
-      const { folder, path = folder, fromLink = false, standsIn = false } = choice || wanted;
+      const { folder, path = folder, fromLink = false, standsIn = false, atStart = false } = choice || wanted;
       wanted = { folder, path, fromLink, standsIn };
       const request = gate.begin();
       return {
@@ -62,14 +75,26 @@ export function createFolderChoice({ rememberedFolder = "", canReadPaths = () =>
           lastRead = { folder: readFolder, path, fromLink: false, standsIn };
           hasRead = true;
           wanted = lastRead;
-          if (isPath && !standsIn) remembered = readFolder;
+          if (isPath && !standsIn) {
+            remembered = readFolder;
+            isUnread = false;
+          }
           request.end();
         },
 
-        fail() {
-          if (!request.isCurrent()) return;
+        // `isRefused`: the server has answered that it cannot read the folder. Any other failure
+        // says nothing of the folder.
+        // Answers whether the user is to be told: not when a start only finds the remembered folder
+        // still away, which was told when it went.
+        fail({ isRefused = false } = {}) {
+          if (!request.isCurrent()) return false;
           wanted = lastRead;
           request.end();
+          const isRememberedRefused = isRefused && !standsIn && remembered !== "" && folder === remembered;
+          if (!isRememberedRefused) return true;
+          const wasUnread = isUnread;
+          isUnread = true;
+          return !(atStart && wasUnread);
         },
       };
     },

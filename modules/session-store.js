@@ -104,6 +104,7 @@ function readSession(saved) {
       ? recentColors
       : null,
     folder: isName(saved.folder) ? saved.folder : "",
+    folderUnread: isName(saved.folder) && saved.folderUnread === true,
     picture: readPicture(saved.picture),
     grounds: readGrounds(saved, unpacked),
   };
@@ -169,10 +170,12 @@ function readDrawer(text, revision) {
 // What a record tells besides its lineage and its rights: the strokes are named by their revision.
 // The order is always the same and a field without a value is left out, so that the same content is
 // the same text, whether a value was null or missing and in whichever shape a scale was given.
-function describe({ penTheme, penColor, recentColors, folder, picture, grounds }, revision) {
+function describe({ penTheme, penColor, recentColors, folder, folderUnread, picture, grounds }, revision) {
   const scale = readScale(picture?.scale);
   const described = {
     format: FORMAT, revision, penTheme, penColor, recentColors, folder,
+    // Told only of a folder that could not be read: earlier records tell nothing of theirs.
+    folderUnread: folderUnread === true ? true : null,
     // Always text: earlier versions of the program, which know only this picture, take the number 0
     // (the smallest scale) for "no scale".
     picture: picture && { ...picture, scale: scale === null ? null : String(scale) },
@@ -184,8 +187,10 @@ function describe({ penTheme, penColor, recentColors, folder, picture, grounds }
 }
 
 // What a content consists of besides its strokes. Fields that mean something only together change
-// together: the theme tells whose pens the colours are.
-const CONTENT_PARTS = [["penTheme", "penColor", "recentColors"], ["folder"], ["picture"], ["grounds"]];
+// together: the theme tells whose pens the colours are, and `folderUnread` is said of the folder.
+const CONTENT_PARTS = [
+  ["penTheme", "penColor", "recentColors"], ["folder", "folderUnread"], ["picture"], ["grounds"],
+];
 
 // The fields of the parts, each as a whole, that have one of these fields.
 function listParts(fields) {

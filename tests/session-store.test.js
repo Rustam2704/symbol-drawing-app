@@ -76,20 +76,53 @@ test("parts that cannot be used are left out and the strokes stay", () => {
   };
   const colours = { penTheme: "current", penColor: "#1f1d1a", recentColors: ["#1f1d1a", "#237c6b", "#b3342d"] };
   store.write({ ...drawing(), ...colours, picture });
-  assert.deepEqual(store.read(), { folder: "images", strokes: RESTORED_STROKES, ...colours, picture, grounds: [] });
+  assert.deepEqual(store.read(), {
+    folder: "images", folderUnread: false, strokes: RESTORED_STROKES, ...colours, picture, grounds: [],
+  });
 
   store.write({
     ...drawing(), folder: 7, penTheme: "toString", penColor: "red", recentColors: ["#1f1d1a"],
     picture: { ...picture, fit: {}, offsetX: "5", version: 7, scale: "wide" },
   });
   assert.deepEqual(store.read(), {
-    folder: "", strokes: RESTORED_STROKES, penTheme: null, penColor: null, recentColors: null,
+    folder: "", folderUnread: false, strokes: RESTORED_STROKES, penTheme: null, penColor: null, recentColors: null,
     picture: { ...picture, fit: null, offsetX: 0, version: null, scale: null },
     grounds: [],
   });
 
   store.write({ ...drawing(), picture: { name: "symbol.png" } });
   assert.equal(store.read().picture, null);
+});
+
+test("a record tells that its folder could not be read, and nothing of a folder that was", () => {
+  const storages = [memoryStorage(), memoryStorage()];
+  const store = createSessionStore({ getStorages: () => storages });
+  const stored = () => storages.map((storage) => JSON.parse([...storage.values.values()][0]));
+  store.write({ ...drawing(), folderUnread: true });
+  assert.deepEqual(stored().map((record) => record.folderUnread), [true, true]);
+  assert.equal(store.read().folderUnread, true);
+  assert.equal(createSessionStore({ getStorages: () => [memoryStorage(), storages[1]] }).read().folderUnread, true);
+
+  // The folder is back.
+  store.write({ ...drawing(), folderUnread: false });
+  assert.deepEqual(stored().map((record) => Object.hasOwn(record, "folderUnread")), [false, false]);
+  assert.equal(store.read().folderUnread, false);
+});
+
+test("a folder counts as read where a record does not tell that it was not", () => {
+  const storage = memoryStorage();
+  const store = createSessionStore({ getStorages: () => [storage] });
+  store.write(drawing());
+  const [[key, text]] = storage.values;
+  assert.equal(store.read().folderUnread, false);
+
+  for (const folderUnread of ["true", 1, {}, [true], null, false]) {
+    storage.values.set(key, JSON.stringify({ ...JSON.parse(text), folderUnread }));
+    assert.equal(store.read().folderUnread, false, JSON.stringify(folderUnread));
+  }
+  // Without a usable folder there is none that could not be read.
+  storage.values.set(key, JSON.stringify({ ...JSON.parse(text), folder: 7, folderUnread: true }));
+  assert.equal(store.read().folderUnread, false);
 });
 
 function pictureRecord(name, more = {}) {
@@ -185,6 +218,34 @@ function addStroke(strokes = [], x = 100) {
 
 const recordOf = (storage) => JSON.parse(storage.getItem("symbolPracticeSession"));
 const refuse = () => { throw new Error("quota exceeded"); };
+
+test("a tab that finds the folder gone or back changes nothing else of the shared record", () => {
+  const shared = memoryStorage();
+  const openTab = (tab) => {
+    const store = createSessionStore({ getStorages: () => [memoryStorage(), shared], tab });
+    return { store, session: store.read() };
+  };
+  const drawer = openTab("1a-2b-3c-4d");
+  drawer.store.write({ folder: "images", penColor: "#1f1d1a", strokes: addStroke() });
+  const guest = openTab("5e-6f-7g-8h");
+  drawer.store.write({ folder: "images", penColor: "#237c6b", strokes: addStroke() });
+
+  const tell = () => {
+    const { folder, folderUnread, penColor } = recordOf(shared);
+    return { folder, folderUnread, penColor };
+  };
+  guest.store.write({ ...guest.session, folderUnread: true });
+  assert.deepEqual(tell(), { folder: "images", folderUnread: true, penColor: "#237c6b" });
+  drawer.store.write({ folder: "images", penColor: "#b3342d", strokes: addStroke() });
+  assert.deepEqual(tell(), { folder: "images", folderUnread: true, penColor: "#b3342d" });
+  guest.store.write({ ...guest.session, folderUnread: false });
+  assert.deepEqual(tell(), { folder: "images", folderUnread: undefined, penColor: "#b3342d" });
+
+  // Another folder takes the place of the unread one together with what is known of it.
+  guest.store.write({ ...guest.session, folderUnread: true });
+  drawer.store.write({ folder: "other", penColor: "#b3342d", strokes: addStroke() });
+  assert.deepEqual(tell(), { folder: "other", folderUnread: undefined, penColor: "#b3342d" });
+});
 
 test("a tab that did not draw does not replace the newer drawing of another tab", () => {
   const { shared, openTab } = browser();
