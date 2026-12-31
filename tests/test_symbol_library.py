@@ -106,7 +106,8 @@ class StudySetTests(unittest.TestCase):
 
     def test_a_name_or_a_text_that_cannot_be_stored_is_refused_before_anything_is_built(self):
         for name, text, message in (
-            ("𠀀" * 64, "你", "80 characters or fewer"),
+            ("𠀀" * 61, "你", "^The text name is too long: use fewer characters\\.$"),
+            ("x" * 81, "你", "^The text name must be 80 characters or fewer\\.$"),
             ("Lesson \ud83d", "你", "broken character"),
             ("Lesson", "你\ud83d", "broken character"),
         ):

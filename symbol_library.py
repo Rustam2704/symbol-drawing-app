@@ -138,8 +138,11 @@ def safe_set_name(raw_name):
     if name.partition(".")[0].rstrip(" ").upper() in _windows_devices:
         name = f"_{name}"
     # Half of a surrogate pair is only counted here: the record of the set refuses it.
-    if len(name) > 80 or len(name.encode("utf-8", "surrogatepass")) > _SET_NAME_BYTES:
+    if len(name) > 80:
         raise ValueError("The text name must be 80 characters or fewer.")
+    if len(name.encode("utf-8", "surrogatepass")) > _SET_NAME_BYTES:
+        # How many characters would fit depends on which they are.
+        raise ValueError("The text name is too long: use fewer characters.")
     return name
 
 
