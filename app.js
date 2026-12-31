@@ -1932,13 +1932,19 @@ for (const surface of [canvas, cropCanvas, fileCropCanvas, colorPickerField]) {
   // still sees a fling in a quick stroke, and a tap that follows soon gives its button no click.
   surface.addEventListener("touchstart", (event) => event.preventDefault(), { passive: false });
 }
+// The system took the memory of a canvas away and gave it back empty, in the size that it had.
 for (const target of [canvas, backgroundCanvas]) {
-  // The system took the picture's memory away and gave it back empty.
   target.addEventListener("contextrestored", () => {
     drawBackgroundLayer();
     drawStrokeLayer();
   });
 }
+cropCanvas.addEventListener("contextrestored", () => {
+  if (cropDialog.open) drawCropPreview();
+});
+fileCropCanvas.addEventListener("contextrestored", () => {
+  if (fileCropDialog.open) drawFileCropPreview();
+});
 
 function updateLayoutAfterResize() {
   if (deleteEffects.isActive() || state.activePointer) {
