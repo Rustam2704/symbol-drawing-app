@@ -1749,6 +1749,28 @@ class ServerTests(unittest.TestCase):
                 with self.subTest(path=path):
                     self.assertEqual(self.request(path)[0], 404)
 
+    def test_the_top_folder_is_answered_by_its_index_html_or_not_at_all(self):
+        with tempfile.TemporaryDirectory() as directory, patch("server.ROOT", Path(directory)):
+            root = Path(directory)
+
+            def assert_not_found(case):
+                for path in ("/", "/?x=1"):
+                    for method in ("GET", "HEAD"):
+                        with self.subTest(case=case, path=path, method=method):
+                            self.assertEqual(self.request(path, method)[0], 404)
+
+            with patch("server.DrawingAppHandler.log_message"):
+                assert_not_found("an empty folder")
+                (root / "index.htm").write_bytes(b"another page")
+                assert_not_found("another index page")
+                (root / "index.html").mkdir()
+                assert_not_found("a folder of that name")
+            (root / "index.html").rmdir()
+            (root / "index.html").write_bytes(b"the pad")
+            for path in ("/", "/?x=1"):
+                with self.subTest(path=path):
+                    self.assertEqual(self.request(path)[::2], (200, b"the pad"))
+
     @unittest.skipIf(os.name == "nt", "links need rights of their own on Windows")
     def test_a_link_into_a_hidden_folder_is_not_served(self):
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as outside:

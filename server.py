@@ -306,17 +306,19 @@ class DrawingAppHandler(SimpleHTTPRequestHandler):
             and not self.target.path.startswith("/api/")
         )
 
+    def translate_path(self, path):
+        """The file an address stands for: for the program's folder its index.html, there or not.
+
+        The base class asks here too. Given the folder, it would look for a page in it by itself
+        and send one that send_head has not judged, or a list of the folder.
+        """
+        return super().translate_path("/index.html" if self.target.path == "/" else path)
+
     def send_head(self):
-        relative = self.target.path
-        path = Path(self.translate_path(relative))
-        if not can_name_a_file(path):
+        path = Path(self.translate_path(self.target.path))
+        if not can_name_a_file(path) or path.is_dir():
             self.send_error(404)
             return None
-        if path.is_dir() and relative != "/":
-            self.send_error(404)
-            return None
-        if path.is_dir():
-            path = path / "index.html"
         real_path = real_place(path)
         has_untold_place = real_path is None and path.is_file()
         if has_untold_place or is_hidden(path, real_path, ROOT, real_place(ROOT)):
