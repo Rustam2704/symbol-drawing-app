@@ -28,9 +28,15 @@ export function createSpriteAnimation({
     );
   }
 
+  // A load that has ended without a picture is complete too, but has no width.
+  function isLoaded() {
+    return sprite.complete && sprite.naturalWidth > 0;
+  }
+
   function play() {
-    if (!sprite.complete || !sprite.naturalWidth) {
+    if (!isLoaded()) {
       pending = true;
+      if (sprite.complete) sprite.src = source;
       return;
     }
 
@@ -59,7 +65,15 @@ export function createSpriteAnimation({
       play();
     }
   };
+  // The system may take the memory of a canvas; it comes back empty. A running animation draws
+  // its next frame by itself.
+  const handleContextRestored = () => {
+    if (timer === null && isLoaded()) {
+      drawFrame(0);
+    }
+  };
   sprite.addEventListener("load", handleLoad);
+  canvas.addEventListener("contextrestored", handleContextRestored);
   sprite.src = source;
 
   function dispose() {
@@ -69,6 +83,7 @@ export function createSpriteAnimation({
       timer = null;
     }
     sprite.removeEventListener?.("load", handleLoad);
+    canvas.removeEventListener("contextrestored", handleContextRestored);
   }
 
   return { dispose, play };
